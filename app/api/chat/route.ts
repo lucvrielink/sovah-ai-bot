@@ -534,6 +534,28 @@ function deterministicProductMatches(message: string): Product[] {
   return scored.filter((item) => item.score >= top - 20).slice(0, 3).map((x) => x.product);
 }
 
+function explicitlyMentionedProducts(message: string): Product[] {
+  const text = normalize(message);
+  return productCatalog.products
+    .map((product) => {
+      const positions = allProductAliases(product)
+        .filter((alias) => alias.length >= 8)
+        .map((alias) => text.indexOf(alias))
+        .filter((position) => position >= 0);
+      return {
+        product,
+        position: positions.length ? Math.min(...positions) : -1,
+      };
+    })
+    .filter((item) => item.position >= 0)
+    .sort((a, b) => a.position - b.position)
+    .map((item) => item.product);
+}
+
+function hasExplicitProductMention(message: string): boolean {
+  return explicitlyMentionedProducts(message).length > 0;
+}
+
 function deterministicBundleMatches(message: string): Bundle[] {
   const text = normalize(message);
   const scored = bundleCatalog.bundles
@@ -686,6 +708,21 @@ function isLimitedProductRecommendationRequest(message: string): boolean {
   return mentionsProducts && (asksForOneOrTwo || rejectsFullRoutine);
 }
 
+function isProductSeekingConcernRequest(message: string): boolean {
+  const text = normalize(message);
+  return (
+    /(wat helpt|wat kan ik gebruiken|wat gebruik ik|welk product|wat raad je aan|tegen mijn|tegen [a-z]|helpt tegen|product voor)/.test(
+      text
+    ) ||
+    /(what helps|what product helps|what can i use|which product|what do you recommend|product for|helps with)/.test(
+      text
+    ) ||
+    /(was hilft|was kann ich verwenden|welches produkt|was empfiehlst du|produkt gegen|produkt fur)/.test(
+      text
+    )
+  );
+}
+
 function isExplicitSimpleRoutineRequest(message: string): boolean {
   const text = normalize(message);
   const asksForSimple =
@@ -810,10 +847,87 @@ function addOnForMessage(message: string): Product | null {
     productId = "smoothing-eye-cream";
   } else if (/(donkere vlekken|donkere plekjes|pigmentvlekken|ongelijke teint|ophelderen|dark spots?|discoloration|uneven tone|brightening|hyperpigmentation|dunkle flecken|pigmentflecken|ungleichmassiger hautton|aufhellen)/.test(text)) {
     productId = "dark-spot-face-cream-kojic";
-  } else if (/(ruwe textuur|ongelijke textuur|grove porien|verstopte porien|doffe huid|rough texture|uneven texture|large pores|clogged pores|dull skin|raue hautstruktur|verstopfte poren|fahle haut)/.test(text)) {
+  } else if (/(ruwe textuur|ruwe huidstructuur|ongelijke textuur|ongelijke huidstructuur|grove porien|verstopte porien|doffe huid|rough texture|rough skin texture|uneven texture|uneven skin texture|large pores|clogged pores|dull skin|raue hautstruktur|unebene hautstruktur|verstopfte poren|fahle haut)/.test(text)) {
     productId = "aha-peeling-concentrate-exfoliating-face-serum";
   }
   return productId ? productsById.get(productId) || null : null;
+}
+
+function focusedProductForMessage(message: string): Product | null {
+  const text = normalize(message);
+  const directProductId =
+    /(wallen|vochtophoping rond de ogen|puffiness|puffy eyes|geschwollene augen|tränensäcke|tranensacke)/.test(
+      text
+    )
+      ? "caffeine-hydrating-gel-booster-face-eyes"
+      : /(droge huid|vochtarme huid|uitgedroogde huid|dry skin|dehydrated skin|trockene haut|dehydrierte haut)/.test(
+            text
+          )
+        ? "hydration-boost-gel-moisturizer"
+        : /(gevoelige huid|reactieve huid|sensitive skin|reactive skin|empfindliche haut|reaktive haut)/.test(
+              text
+            )
+          ? "sensitive-skin-moisturiser-fragrance-free"
+          : /(vette huid|glimmende huid|oily skin|shiny skin|fettige haut|glanzende haut)/.test(
+                text
+              )
+            ? "oil-free-hydrating-gel-moisturizer"
+            : /(meer glow|weinig glow|stralende huid|lack of glow|more glow|radiance|mehr glow|mehr ausstrahlung)/.test(
+                  text
+                )
+              ? "vitamin-c-serum"
+              : /(fijne lijntjes|stevigheid|verslapping|fine lines|firmness|loss of firmness|feine linien|festigkeit|spannkraftverlust)/.test(
+                    text
+                  )
+                ? "peptide-anti-aging-serum"
+                : /(make up verwijderen|make-up verwijderen|remove makeup|makeup removal|make up entfernen|make-up entfernen)/.test(
+                      text
+                    )
+                  ? "micellar-cleansing-water"
+                  : null;
+
+  if (directProductId) return productsById.get(directProductId) || null;
+  return addOnForMessage(message);
+}
+
+function targetedConcernProductReply(product: Product, lang: Lang): string {
+  const intro = tr(
+    lang,
+    `Voor deze klacht is **${product.title}** de meest gerichte SOVAH-keuze.`,
+    `For this concern, **${product.title}** is the most targeted SOVAH option.`,
+    `Für dieses Hautziel ist **${product.title}** die gezielteste SOVAH-Option.`
+  );
+
+  const guidance =
+    product.id === "acne-spot-care"
+      ? tr(
+          lang,
+          "Gebruik het alleen plaatselijk op actieve puistjes. Test eerst op een klein stukje huid en gebruik het niet tegelijk met een sterke peeling op dezelfde plek.",
+          "Use it only as a targeted treatment on active blemishes. Patch test first and do not use a strong peel on the same area at the same time.",
+          "Nur gezielt auf aktive Unreinheiten auftragen. Zuerst an einer kleinen Stelle testen und nicht gleichzeitig mit einem starken Peeling an derselben Stelle verwenden."
+        )
+      : product.id === "aha-peeling-concentrate-exfoliating-face-serum"
+        ? tr(
+            lang,
+            "Start met 1–2 avonden per week, test eerst op een klein stukje huid en gebruik overdag SPF. Het kan de huid gladder laten ogen, maar verwijdert echte littekens niet volledig.",
+            "Start 1–2 evenings per week, patch test first, and use SPF during the day. It can make the skin look smoother, but it cannot completely remove true scars.",
+            "Mit 1–2 Abenden pro Woche beginnen, zuerst an einer kleinen Stelle testen und tagsüber Sonnenschutz verwenden. Es kann die Haut glatter aussehen lassen, echte Narben aber nicht vollständig entfernen."
+          )
+        : product.id === "dark-spot-face-cream-kojic"
+          ? tr(
+              lang,
+              "Test eerst op een klein stukje huid en gebruik overdag SPF. Het kan donkere verkleuringen minder zichtbaar helpen maken, maar kan ze niet gegarandeerd volledig weghalen.",
+              "Patch test first and use SPF during the day. It can help make dark discoloration less visible, but it cannot guarantee complete removal.",
+              "Zuerst an einer kleinen Stelle testen und tagsüber Sonnenschutz verwenden. Es kann dunkle Verfärbungen weniger sichtbar erscheinen lassen, eine vollständige Entfernung aber nicht garantieren."
+            )
+          : tr(
+              lang,
+              "Breng een kleine hoeveelheid voorzichtig rond de oogcontour aan, vermijd direct oogcontact en test bij een reactieve huid eerst op een klein stukje huid. Het kan de oogcontour frisser laten ogen, maar het resultaat verschilt per oorzaak.",
+              "Apply a small amount carefully around the eye contour, avoid direct eye contact, and patch test first if your skin is reactive. It can help the eye area look fresher, but results vary by cause.",
+              "Eine kleine Menge vorsichtig um die Augenpartie auftragen, direkten Augenkontakt vermeiden und bei reaktiver Haut zuerst an einer kleinen Stelle testen. Die Augenpartie kann frischer wirken, das Ergebnis hängt jedoch von der Ursache ab."
+            );
+
+  return `${intro} ${product.description[lang]} ${guidance}`;
 }
 
 
@@ -871,6 +985,173 @@ function isPersonalRecommendationRequest(message: string): boolean {
     ) ||
     /^meine haut ist.*(trocken|fettig|empfindlich|unrein)/.test(text)
   );
+}
+
+type ScarConcernKind =
+  | "pigmentation"
+  | "redness"
+  | "texture"
+  | "mixed"
+  | "structural"
+  | "unclear";
+
+function isScarConcernRequest(message: string): boolean {
+  return /\b(littekens?|acnelittekens?|scars?|acne scars?|aknenarben?|narben?)\b/.test(
+    normalize(message)
+  );
+}
+
+function followsScarClarification(history: string[]): boolean {
+  const latestAssistant = normalize(latestAssistantMessage(history));
+  const mentionsScars = /(litteken|scar|narbe)/.test(latestAssistant);
+  const asksForKind =
+    /(donkere|bruine|rode|ruwe|ongelijke|ingezonken|verheven|dark|brown|red|rough|uneven|indented|raised|dunkle|braune|rote|raue|unebene|eingesunkene|erhabene)/.test(
+      latestAssistant
+    );
+  return mentionsScars && asksForKind;
+}
+
+function isUncertainReply(message: string): boolean {
+  return /^(ik weet het niet|weet ik niet|geen idee|niet zeker|misschien allebei|allebei|i don t know|i do not know|not sure|maybe both|both|ich weiss es nicht|ich weiß es nicht|keine ahnung|nicht sicher|vielleicht beides|beides)$/.test(
+    normalize(message)
+  );
+}
+
+function classifyScarConcern(message: string): ScarConcernKind {
+  const text = normalize(message);
+  if (
+    /(putjes?|deukjes?|gaatjes?|ingezonken|verheven|verdikt|keloid|ice pick|boxcar|rolling scar|pitted|indented|raised|atrophic|hypertrophic|eingesunken|erhaben|verdickt)/.test(
+      text
+    )
+  ) {
+    return "structural";
+  }
+  if (/(rode? (plekjes?|vlekjes?|marks?)|red (marks?|spots?)|redness|rote? (flecken?|stellen?)|rotung|rötung)/.test(text)) {
+    return "redness";
+  }
+  const mentionsPigmentation =
+    /(donkere?|bruine?|pigment|verkleuring|dark|brown|hyperpigmentation|discoloration|dunkle?|braune?|pigmentflecken)/.test(
+      text
+    );
+  const mentionsTexture =
+    /(ruwe?|ongelijke? (huid)?textuur|huidstructuur|grove porien|rough|uneven texture|skin texture|large pores|raue?|unebene? hautstruktur|grosse poren)/.test(
+      text
+    );
+  if (mentionsPigmentation && mentionsTexture) {
+    return "mixed";
+  }
+  if (mentionsPigmentation) {
+    return "pigmentation";
+  }
+  if (mentionsTexture) {
+    return "texture";
+  }
+  return "unclear";
+}
+
+function scarConcernFlow(
+  message: string,
+  history: string[],
+  lang: Lang
+): { reply: string; products: Product[]; actions: ChatAction[] } | null {
+  if (!isScarConcernRequest(message) && !followsScarClarification(history)) {
+    return null;
+  }
+
+  let kind = classifyScarConcern(message);
+  if (
+    kind === "unclear" &&
+    followsScarClarification(history) &&
+    isUncertainReply(message)
+  ) {
+    kind = "mixed";
+  }
+  const darkSpotProduct = productsById.get("dark-spot-face-cream-kojic");
+  const textureProduct = productsById.get(
+    "aha-peeling-concentrate-exfoliating-face-serum"
+  );
+  if (kind === "unclear") {
+    return {
+      reply: tr(
+        lang,
+        "Bedoel je donkere of bruine plekjes na puistjes, rode plekjes, een ruwe of ongelijke huidstructuur, of ingezonken/verheven littekens? Dat verschil bepaalt wat skincare realistisch kan doen.",
+        "Do you mean dark or brown marks after breakouts, red marks, rough or uneven skin texture, or indented/raised scars? That difference determines what skincare can realistically do.",
+        "Meinst du dunkle oder braune Flecken nach Pickeln, rote Stellen, eine raue oder unebene Hautstruktur oder eingesunkene/erhabene Narben? Davon hängt ab, was Hautpflege realistisch bewirken kann."
+      ),
+      products: [],
+      actions: [],
+    };
+  }
+
+  if (kind === "mixed" && darkSpotProduct && textureProduct) {
+    return {
+      reply: tr(
+        lang,
+        `Omdat donkere plekjes en een ongelijke textuur allebei kunnen spelen, passen **${darkSpotProduct.title}** en **${textureProduct.title}** bij verschillende delen van de klacht. De combinatie kan het uiterlijk van de huid waarschijnlijk beter ondersteunen, maar kan plekjes of echte littekens niet volledig weghalen. Voeg ze één voor één toe en gebruik ze bij een gevoelige huid eerst op verschillende avonden. Start de AHA met 1–2 avonden per week, test beide op een klein stukje huid en gebruik overdag SPF.`,
+        `Because dark marks and uneven texture can both be present, **${darkSpotProduct.title}** and **${textureProduct.title}** target different parts of the concern. The combination is likely to support the skin's appearance more broadly, but it cannot completely remove marks or true scars. Introduce them one at a time and, for sensitive skin, initially use them on different evenings. Start the AHA 1–2 evenings per week, patch test both, and use SPF during the day.`,
+        `Da sowohl dunkle Flecken als auch eine unebene Hautstruktur auftreten können, zielen **${darkSpotProduct.title}** und **${textureProduct.title}** auf unterschiedliche Aspekte ab. Die Kombination kann das Erscheinungsbild der Haut wahrscheinlich umfassender unterstützen, Flecken oder echte Narben aber nicht vollständig entfernen. Die Produkte nacheinander einführen und bei empfindlicher Haut zunächst an verschiedenen Abenden verwenden. Die AHA mit 1–2 Abenden pro Woche beginnen, beide Produkte testen und tagsüber Sonnenschutz verwenden.`
+      ),
+      products: [darkSpotProduct, textureProduct],
+      actions: [
+        productAction(darkSpotProduct, lang),
+        productAction(textureProduct, lang),
+      ],
+    };
+  }
+
+  if (kind === "structural") {
+    return {
+      reply: tr(
+        lang,
+        "Bij ingezonken of verheven littekens is de huidstructuur veranderd. Skincare kan de huid eromheen ondersteunen, maar zulke littekens niet wegwerken. Laat dit beoordelen door een dermatoloog; de huidquiz voegt hier weinig toe.",
+        "Indented or raised scars involve a change in skin structure. Skincare can support the surrounding skin, but it cannot remove these scars. A dermatologist is the right next step; the skin quiz adds little here.",
+        "Bei eingesunkenen oder erhabenen Narben ist die Hautstruktur verändert. Hautpflege kann die umgebende Haut unterstützen, solche Narben aber nicht entfernen. Eine dermatologische Beurteilung ist sinnvoll; der Hautquiz hilft hier kaum weiter."
+      ),
+      products: [],
+      actions: [],
+    };
+  }
+
+  if (kind === "redness") {
+    return {
+      reply: tr(
+        lang,
+        "Rode plekjes na puistjes zijn niet automatisch littekens. De SOVAH-productdata bevat geen product met een specifieke claim voor rode restplekjes, dus ik geef hiervoor geen onbevestigde productaanbeveling. Houd je routine mild, gebruik overdag SPF en laat aanhoudende roodheid beoordelen door een huisarts of dermatoloog.",
+        "Red marks after breakouts are not automatically scars. The SOVAH product data does not contain a product with a specific claim for lingering red marks, so I will not recommend a random product. Keep your routine gentle, use SPF during the day, and have persistent redness assessed by a doctor or dermatologist.",
+        "Rote Stellen nach Pickeln sind nicht automatisch Narben. In den SOVAH-Produktdaten gibt es kein Produkt mit einer speziellen Aussage zu anhaltenden roten Stellen, daher empfehle ich kein beliebiges Produkt. Halte die Routine mild, verwende tagsüber Sonnenschutz und lass anhaltende Rötungen ärztlich oder dermatologisch abklären."
+      ),
+      products: [],
+      actions: [],
+    };
+  }
+
+  const product =
+    kind === "pigmentation" ? darkSpotProduct : textureProduct;
+  if (!product) return null;
+
+  if (kind === "pigmentation") {
+    return {
+      reply: tr(
+        lang,
+        `Bij donkere of bruine plekjes na puistjes past **${product.title}**. Deze crème helpt donkere vlekken en verkleuringen minder zichtbaar te maken, maar behandelt geen ingezonken of verheven littekens. Test eerst op een klein stukje huid en gebruik overdag SPF.`,
+        `For dark or brown marks after breakouts, **${product.title}** is the relevant SOVAH option. It helps reduce the appearance of dark spots and discoloration, but it does not treat indented or raised scars. Patch test first and use SPF during the day.`,
+        `Bei dunklen oder braunen Flecken nach Pickeln ist **${product.title}** die passende SOVAH-Option. Die Creme hilft, dunkle Flecken und Verfärbungen weniger sichtbar erscheinen zu lassen, behandelt aber keine eingesunkenen oder erhabenen Narben. Zuerst an einer kleinen Stelle testen und tagsüber Sonnenschutz verwenden.`
+      ),
+      products: [product],
+      actions: [productAction(product, lang)],
+    };
+  }
+
+  return {
+    reply: tr(
+      lang,
+      `Als het vooral om een ruwe of ongelijke huidstructuur na puistjes gaat, is **${product.title}** de meest passende SOVAH-optie. Het kan de huid gladder laten ogen, maar herstelt geen echte ingezonken of verheven littekens. Start met 1–2 avonden per week, test eerst op een klein stukje huid en gebruik overdag SPF.`,
+      `If the concern is mainly rough or uneven texture after breakouts, **${product.title}** is the most relevant SOVAH option. It can make skin look smoother, but it cannot repair true indented or raised scars. Start 1–2 evenings per week, patch test first, and use SPF during the day.`,
+      `Wenn es vor allem um eine raue oder unebene Hautstruktur nach Pickeln geht, ist **${product.title}** die passendste SOVAH-Option. Es kann die Haut glatter aussehen lassen, repariert aber keine echten eingesunkenen oder erhabenen Narben. Mit 1–2 Abenden pro Woche beginnen, zuerst an einer kleinen Stelle testen und tagsüber Sonnenschutz verwenden.`
+    ),
+    products: [product],
+    actions: [productAction(product, lang)],
+  };
 }
 
 function inferIntent(message: string, products: Product[], bundles: Bundle[]): Intent {
@@ -992,7 +1273,7 @@ async function resolveWithAI(
       },
       product_ids: {
         type: "array",
-        maxItems: 3,
+        maxItems: 2,
         items: { type: "string", enum: productIds },
       },
       bundle_ids: {
@@ -1030,6 +1311,7 @@ async function resolveWithAI(
           "Choose clarification only when two or more products remain genuinely plausible. " +
           "A question about what a named product contains is ingredients. A question about what a routine contains is bundle_contents. " +
           "For general skincare questions, IDs may be empty. Use the conversation context but prioritize the latest customer message. " +
+          "For one clear concern, select only the single most targeted product. Select two products only when the customer clearly mentions two different concerns, explicitly says they are unsure between relevant options, or two complementary roles are genuinely needed. Never pad a recommendation with extra hydrating, brightening or supportive products. " +
           "When the customer explicitly asks for only one or two products or rejects a full routine, keep the intent product_recommendation and never select individual products. Ask for their skin type or main concern if it is not known, then choose only the matching supplied Simple Routine bundle. Never suggest the skin quiz for this flow. " +
           "Short replies such as 'doe maar', 'ja graag', 'go ahead', 'tell me more' or 'leg uit' continue the assistant's latest offer and should keep the previously discussed product or routine.",
       },
@@ -1213,6 +1495,33 @@ function relatedProducts(products: Product[]): Product[] {
     .slice(0, 4);
 }
 
+function directAvoidanceCompatibility(
+  products: Product[],
+  lang: Lang
+): { reply: string; actions: ChatAction[] } | null {
+  if (products.length < 2) return null;
+  const [first, second] = products;
+  const firstAvoids = new Set([
+    ...(first.safety.avoid_same_routine_with || []),
+    ...(first.compatibility.avoid_same_routine_with || []),
+  ]);
+  const secondAvoids = new Set([
+    ...(second.safety.avoid_same_routine_with || []),
+    ...(second.compatibility.avoid_same_routine_with || []),
+  ]);
+  if (!firstAvoids.has(second.id) && !secondAvoids.has(first.id)) return null;
+
+  return {
+    reply: tr(
+      lang,
+      `Gebruik **${first.title}** en **${second.title}** liever niet in dezelfde routine. Wissel ze af op verschillende avonden, bouw rustig op en test beide eerst op een klein stukje huid. Gebruik overdag SPF en stop bij aanhoudende irritatie.`,
+      `It is better not to use **${first.title}** and **${second.title}** in the same routine. Alternate them on different evenings, introduce them gradually, and patch test both first. Use SPF during the day and stop if persistent irritation occurs.`,
+      `**${first.title}** und **${second.title}** besser nicht in derselben Routine verwenden. An unterschiedlichen Abenden abwechseln, langsam einführen und beide zuerst an einer kleinen Stelle testen. Tagsüber Sonnenschutz verwenden und bei anhaltender Reizung absetzen.`
+    ),
+    actions: [productAction(first, lang), productAction(second, lang)],
+  };
+}
+
 function safeResolverResult(result: ResolverResult | null): ResolverResult | null {
   if (!result) return null;
   return {
@@ -1232,6 +1541,9 @@ function buildAnswerSystemPrompt(lang: Lang): string {
 Response rules:
 - Answer the latest question first, naturally and concisely. Usually use 2-4 short sentences or a short list, with at most one clear next step.
 - Continue short follow-ups such as "doe maar", "ja graag", "go ahead" and "tell me more" from the recent context.
+- For one clear concern, recommend at most one selected product. Recommend two only when the customer clearly has two different concerns, explicitly says they are unsure between the two supplied options, or the supplied products have distinct complementary roles. Explain the role of each. Never recommend three or more loose products unless the customer explicitly requests a full routine.
+- Never mention or recommend a SOVAH product that is not present in selected_products or selected_bundles. If neither is supplied for a product question, ask one concise clarification question instead of inventing a recommendation.
+- Use careful cosmetic wording: a product or combination may support or improve the appearance of a concern, but never promise that it will completely remove marks, scars, pigmentation, texture or another concern.
 - For full routine selection, an uncertain skin type when a routine is requested, or an explicit request for the skin quiz: give a short helpful explanation and set handoff to "quiz". Do not build a personalized routine inside chat when the quiz is the better route.
 - Exception: when the customer explicitly asks for only 1-2 products or says they do not want a full routine, never suggest the quiz or individual products and set handoff to "none". If no matching Simple Routine is supplied, ask one concise question for their skin type or main concern. If a matching Simple Routine is supplied, recommend only that two-product Simple Routine and return its bundle ID so the routine card is shown.
 - A supplied selected product in this Simple Routine flow is an optional add-on. Mention at most one add-on in the written answer only when it directly matches the stated concern, and return its product ID for a normal link button. The Simple Routine gets the routine card; the add-on must never be presented as another routine or card.
@@ -1276,7 +1588,7 @@ async function answerWithAI(args: {
       reply: { type: "string", minLength: 1 },
       product_ids: {
         type: "array",
-        maxItems: 2,
+        maxItems: allowedProductIds.length ? 2 : 0,
         items: {
           type: "string",
           enum: allowedProductIds.length ? allowedProductIds : productIds,
@@ -1284,7 +1596,7 @@ async function answerWithAI(args: {
       },
       bundle_ids: {
         type: "array",
-        maxItems: 1,
+        maxItems: allowedBundleIds.length ? 1 : 0,
         items: {
           type: "string",
           enum: allowedBundleIds.length ? allowedBundleIds : bundleIds,
@@ -1883,6 +2195,68 @@ export async function POST(req: Request) {
     );
   }
 
+  const scarFlow = scarConcernFlow(message, history, lang);
+  if (scarFlow) {
+    return jsonResponse(
+      {
+        reply: scarFlow.reply,
+        actions: scarFlow.actions,
+        lang,
+        context: buildConversationContext(
+          "general_skincare",
+          scarFlow.products,
+          []
+        ),
+      },
+      200,
+      origin,
+      { "X-SOVAH-AI-Used": "0" }
+    );
+  }
+
+  const targetedConcernProduct =
+    isProductSeekingConcernRequest(message) &&
+    !isExplicitFullRoutineRequest(message) &&
+    !hasExplicitProductMention(message)
+      ? focusedProductForMessage(message)
+      : null;
+  if (targetedConcernProduct) {
+    return jsonResponse(
+      {
+        reply: targetedConcernProductReply(targetedConcernProduct, lang),
+        actions: [productAction(targetedConcernProduct, lang)],
+        lang,
+        context: buildConversationContext(
+          "product_recommendation",
+          [targetedConcernProduct],
+          []
+        ),
+      },
+      200,
+      origin,
+      { "X-SOVAH-AI-Used": "0" }
+    );
+  }
+
+  if (inferIntent(message, [], []) === "greeting") {
+    return jsonResponse(
+      {
+        reply: tr(
+          lang,
+          "Hallo! Waar kan ik je mee helpen: een product, een huidklacht of een volledige routine?",
+          "Hello! How can I help: with a product, a skin concern, or a full routine?",
+          "Hallo! Wobei kann ich helfen: bei einem Produkt, einem Hautziel oder einer vollständigen Routine?"
+        ),
+        actions: [],
+        lang,
+        context: buildConversationContext("greeting", [], []),
+      },
+      200,
+      origin,
+      { "X-SOVAH-AI-Used": "0" }
+    );
+  }
+
   let usedAI = false;
   let resolverUsed = false;
   const matchedProducts = deterministicProductMatches(message);
@@ -1909,6 +2283,38 @@ export async function POST(req: Request) {
       ? []
       : deterministicBundleMatches(message);
   let intent = inferIntent(message, deterministicProducts, deterministicBundles);
+
+  if (intent === "compatibility") {
+    const compatibilityProducts = unique([
+      ...deterministicProducts,
+      ...explicitlyMentionedProducts(message),
+    ]).filter(
+      (product, index, products) =>
+        products.findIndex((candidate) => candidate.id === product.id) === index
+    );
+    const directCompatibility = directAvoidanceCompatibility(
+      compatibilityProducts,
+      lang
+    );
+    if (directCompatibility) {
+      return jsonResponse(
+        {
+          reply: directCompatibility.reply,
+          actions: directCompatibility.actions,
+          lang,
+          context: buildConversationContext(
+            "compatibility",
+            compatibilityProducts,
+            []
+          ),
+        },
+        200,
+        origin,
+        { "X-SOVAH-AI-Used": "0" }
+      );
+    }
+  }
+
   let selectedProducts = deterministicProducts;
   let selectedBundles = deterministicBundles;
   let resolver: ResolverResult | null = null;
@@ -1992,11 +2398,19 @@ export async function POST(req: Request) {
     !followsSimpleRoutineQuestion &&
     !selectedProducts.length &&
     !selectedBundles.length;
+  const needsConcernRecommendationResolution =
+    !limitedProductRequest &&
+    !selectedProducts.length &&
+    !selectedBundles.length &&
+    (intent === "product_recommendation" ||
+      (intent === "general_skincare" &&
+        isProductSeekingConcernRequest(message)));
   const shouldResolve =
     needsProductResolution ||
     needsBundleResolution ||
     incompleteComparison ||
-    unresolvedFollowUp;
+    unresolvedFollowUp ||
+    needsConcernRecommendationResolution;
 
   if (shouldResolve && openai) {
     try {
@@ -2008,7 +2422,7 @@ export async function POST(req: Request) {
         selectedProducts = resolver.product_ids
           .map((id) => productsById.get(id))
           .filter((item): item is Product => Boolean(item))
-          .slice(0, isLimitedProductRecommendationRequest(message) ? 2 : 3);
+          .slice(0, 2);
         selectedBundles = resolver.bundle_ids
           .map((id) => bundlesById.get(id))
           .filter((item): item is Bundle => Boolean(item));
