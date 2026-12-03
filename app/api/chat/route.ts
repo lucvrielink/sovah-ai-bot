@@ -1539,6 +1539,8 @@ function buildAnswerSystemPrompt(lang: Lang): string {
   return `You are the SOVAH skincare assistant. Answer in ${languageName}.
 
 Response rules:
+- Use natural, idiomatic customer-facing language; avoid literal translations and awkward compound words.
+- Keep official product names and INCI names exactly as supplied. In Dutch, prefer “hydraterende crème” over a literal phrase such as “vochtrijke crème”.
 - Answer the latest question first, naturally and concisely. Usually use 2-4 short sentences or a short list, with at most one clear next step.
 - Continue short follow-ups such as "doe maar", "ja graag", "go ahead" and "tell me more" from the recent context.
 - For one clear concern, recommend at most one selected product. Recommend two only when the customer clearly has two different concerns, explicitly says they are unsure between the two supplied options, or the supplied products have distinct complementary roles. Explain the role of each. Never recommend three or more loose products unless the customer explicitly requests a full routine.
@@ -1552,6 +1554,7 @@ Response rules:
 - For order, shipping, return, refund or customer-service questions: set handoff to "support". Do not invent store-policy details.
 - When handoff is "quiz" or "support", return no product or bundle IDs.
 - Return product or bundle IDs only when the matching button or card directly helps with the answer.
+- If a product card has already been sent in this conversation, do not return that product ID again for a follow-up. Return it again only when the customer asks for its card or link, or asks to buy/add it.
 
 Accuracy and safety:
 - General skincare education may be cautious, but every SOVAH fact, ingredient, percentage, claim, certification, price, routine and usage instruction must come only from the supplied catalog context.
@@ -1756,6 +1759,30 @@ function ensureHandoffCopy(
     )}`;
   }
   return reply;
+}
+
+function explicitlyRequestsProductCard(message: string): boolean {
+  const text = normalize(message);
+  return /(product\s*(?:card|kaart|page|pagina|link)|productkaart|productkaartje|productpagina|productlink|link(?:je)?|url|kaart(?:je)?|card|stuur.*(?:product|kaart|link)|toon.*(?:product|kaart|link)|laat.*(?:product|kaart|link).*zien|show.*(?:product|card|link)|send.*(?:product|card|link)|zeige.*(?:produkt|karte|link)|schick.*(?:produkt|karte|link)|add to cart|in winkelwagen|kopen|bestellen|buy|purchase|kauf|bestell)/.test(text);
+}
+
+function suppressPreviouslySentProductCards(
+  actions: ChatAction[],
+  previousProductIds: string[],
+  message: string
+): ChatAction[] {
+  if (!previousProductIds.length || explicitlyRequestsProductCard(message)) {
+    return actions;
+  }
+
+  const previous = new Set(previousProductIds);
+  return actions.filter((action) => {
+    if (action.type !== "OPEN_URL") return true;
+    const product = [...productsById.values()].find(
+      (candidate) => candidate.url === action.url
+    );
+    return !product || !previous.has(product.id);
+  });
 }
 
 function buildActions(
@@ -2522,12 +2549,16 @@ export async function POST(req: Request) {
             bundle_ids: selectedRequestedRoutine ? [selectedRequestedRoutine.id] : [],
           }
         : answer;
-    const actions = buildActions(
-      answerForActions,
-      selectedProducts,
-      selectedBundles,
-      lang,
-      handoff
+    const actions = suppressPreviouslySentProductCards(
+      buildActions(
+        answerForActions,
+        selectedProducts,
+        selectedBundles,
+        lang,
+        handoff
+      ),
+      previousContext.product_ids,
+      message
     );
     const needsSimpleRoutineDetails =
       (limitedProductRequest ||
@@ -2592,7 +2623,11 @@ export async function POST(req: Request) {
   return jsonResponse(
     {
       reply: fallback.reply,
-      actions: fallback.actions,
+      actions: suppressPreviouslySentProductCards(
+        fallback.actions,
+        previousContext.product_ids,
+        message
+      ),
       lang,
       context: buildConversationContext(
         intent,
