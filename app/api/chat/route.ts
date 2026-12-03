@@ -1766,6 +1766,25 @@ function explicitlyRequestsProductCard(message: string): boolean {
   return /(product\s*(?:card|kaart|page|pagina|link)|productkaart|productkaartje|productpagina|productlink|link(?:je)?|url|kaart(?:je)?|card|stuur.*(?:product|kaart|link)|toon.*(?:product|kaart|link)|laat.*(?:product|kaart|link).*zien|show.*(?:product|card|link)|send.*(?:product|card|link)|zeige.*(?:produkt|karte|link)|schick.*(?:produkt|karte|link)|add to cart|in winkelwagen|kopen|bestellen|buy|purchase|kauf|bestell)/.test(text);
 }
 
+function suppressPreviouslySentProductCards(
+  actions: ChatAction[],
+  previousProductIds: string[],
+  message: string
+): ChatAction[] {
+  if (!previousProductIds.length || explicitlyRequestsProductCard(message)) {
+    return actions;
+  }
+
+  const previous = new Set(previousProductIds);
+  return actions.filter((action) => {
+    if (action.type !== "OPEN_URL") return true;
+    const product = [...productsById.values()].find(
+      (candidate) => candidate.url === action.url
+    );
+    return !product || !previous.has(product.id);
+  });
+}
+
 function buildActions(
   answer: AnswerResult,
   selectedProducts: Product[],
@@ -2529,20 +2548,17 @@ export async function POST(req: Request) {
               selectedSimpleRoutine && selectedAddOn ? [selectedAddOn.id] : [],
             bundle_ids: selectedRequestedRoutine ? [selectedRequestedRoutine.id] : [],
           }
-        : {
-            ...answer,
-            product_ids: answer.product_ids.filter(
-              (id) =>
-                explicitlyRequestsProductCard(message) ||
-                !previousContext.product_ids.includes(id)
-            ),
-          };
-    const actions = buildActions(
-      answerForActions,
-      selectedProducts,
-      selectedBundles,
-      lang,
-      handoff
+        : answer;
+    const actions = suppressPreviouslySentProductCards(
+      buildActions(
+        answerForActions,
+        selectedProducts,
+        selectedBundles,
+        lang,
+        handoff
+      ),
+      previousContext.product_ids,
+      message
     );
     const needsSimpleRoutineDetails =
       (limitedProductRequest ||
@@ -2607,7 +2623,11 @@ export async function POST(req: Request) {
   return jsonResponse(
     {
       reply: fallback.reply,
-      actions: fallback.actions,
+      actions: suppressPreviouslySentProductCards(
+        fallback.actions,
+        previousContext.product_ids,
+        message
+      ),
       lang,
       context: buildConversationContext(
         intent,
