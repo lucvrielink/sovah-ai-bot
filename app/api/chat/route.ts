@@ -1554,6 +1554,7 @@ Response rules:
 - For order, shipping, return, refund or customer-service questions: set handoff to "support". Do not invent store-policy details.
 - When handoff is "quiz" or "support", return no product or bundle IDs.
 - Return product or bundle IDs only when the matching button or card directly helps with the answer.
+- If a product card has already been sent in this conversation, do not return that product ID again for a follow-up. Return it again only when the customer asks for its card or link, or asks to buy/add it.
 
 Accuracy and safety:
 - General skincare education may be cautious, but every SOVAH fact, ingredient, percentage, claim, certification, price, routine and usage instruction must come only from the supplied catalog context.
@@ -1758,6 +1759,11 @@ function ensureHandoffCopy(
     )}`;
   }
   return reply;
+}
+
+function explicitlyRequestsProductCard(message: string): boolean {
+  const text = normalize(message);
+  return /(product\\s*(?:card|kaart|page|pagina|link)|productkaart|productkaartje|productpagina|productlink|link(?:je)?|url|kaart(?:je)?|card|stuur.*(?:product|kaart|link)|toon.*(?:product|kaart|link)|laat.*(?:product|kaart|link).*zien|show.*(?:product|card|link)|send.*(?:product|card|link)|zeige.*(?:produkt|karte|link)|schick.*(?:produkt|karte|link)|add to cart|in winkelwagen|kopen|bestellen|buy|purchase|kauf|bestell)/.test(text);
 }
 
 function buildActions(
@@ -2523,7 +2529,14 @@ export async function POST(req: Request) {
               selectedSimpleRoutine && selectedAddOn ? [selectedAddOn.id] : [],
             bundle_ids: selectedRequestedRoutine ? [selectedRequestedRoutine.id] : [],
           }
-        : answer;
+        : {
+            ...answer,
+            product_ids: answer.product_ids.filter(
+              (id) =>
+                explicitlyRequestsProductCard(message) ||
+                !previousContext.product_ids.includes(id)
+            ),
+          };
     const actions = buildActions(
       answerForActions,
       selectedProducts,
