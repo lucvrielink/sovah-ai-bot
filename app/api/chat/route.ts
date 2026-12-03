@@ -607,18 +607,27 @@ function recentBundlesFromHistory(history: string[]): Bundle[] {
   return [];
 }
 
+function requestedProductDetailIntent(message: string, bundles: Bundle[]): Intent | null {
+  const text = normalize(message);
+  if (/(ingredient|\binci\b|inhaltsstoff|zusammensetzung)/.test(text)) return "ingredients";
+  if (/(wat zit|wat bevat|bevat het|contains|what is in|what s in|was ist drin|was ist enthalten)/.test(text)) {
+    return bundles.length ? "bundle_contents" : "ingredients";
+  }
+  if (/(vegan|gluten|nut free|noten|\bnoot\b|allergen|parfum|fragrance|cosmos|organic|organisch|natural origin|natuurlijke oorsprong|dermatologisch|cruelty|dierproef|certific|keurmerk)/.test(text)) return "certifications";
+  if (/(combin|kombin|samen gebruik|use together|pair with|layer .* with|mix .* with|past (?:dit|dat|die|het|deze) .*bij|vertrag.* sich|zusammen (?:verwend|benutz|anwend|auftrag))/.test(text)) return "compatibility";
+  if (/(hoe (?:vaak|gebruik|breng|moet)|wanneer gebruik|gebruikswijze|how (?:often|.*\b(?:use|apply)\b)|when .*\b(?:use|apply)\b|wie (?:oft|benutz|verwend|trag|wend|wird)|wann .*\b(?:benutz|verwend|auftrag|auftragen|anwenden)|anwendung|voor of na|before or after|morgens oder abends|ochtend of avond)/.test(text)) return "usage";
+  if (/(verschil|unterschied|compare|comparison|versus|\bvs\b|welke is beter|which is better|welche[rs]? ist besser)/.test(text)) return "comparison";
+  return null;
+}
+
 function isContextDependentFollowUp(message: string): boolean {
   const text = normalize(message);
-  if (!text || text.length > 120) return false;
+  if (!text || text.length > 180) return false;
 
   return (
-    /^(ja|ja graag|graag|doe maar|zeker|prima|ok|oke|oké|vertel|leg uit|meer uitleg|ga door|yes|yes please|please do|go ahead|sure|tell me more|explain|continue|ja bitte|mach das|gern|gerne|erklär|erklar|weiter)$/.test(
-      text
-    ) ||
-    Boolean(simpleRoutineTarget(message)) ||
-    /\b(die|dat|deze|daarover|daarmee|erover|hetzelfde|that|this|those|it|them|dazu|darüber|das|dieses)\b/.test(
-      text
-    )
+    /^(ja|ja graag|graag|doe maar|zeker|prima|ok|oke|vertel|leg uit|meer uitleg|ga door|yes|yes please|please do|go ahead|sure|tell me more|explain|continue|ja bitte|mach das|gern|gerne|erklar|weiter|waarom(?: dan| precies)?|why(?: is that| though)?|warum(?: denn| genau)?|weshalb)$/.test(text) ||
+    (text.split(" ").length < 4 && Boolean(simpleRoutineTarget(message))) ||
+    /\b(die|dat|deze|daarover|daarmee|erover|hetzelfde|hem|that|this|those|it|them|dazu|daruber|das|dieses|diesen|ihn|damit)\b/.test(text)
   );
 }
 
@@ -629,45 +638,23 @@ function inferFollowUpIntent(
   bundles: Bundle[],
   previousIntent: Intent | null
 ): Intent {
-  const latestAssistant = normalize(latestAssistantMessage(history));
-  const combined = `${normalize(message)} ${latestAssistant}`;
-
-  if (
-    /(ingredient|ingredients|inci|wat zit|wat bevat|belangrijkste ingredient|belangrijkste ingrediënten|contains|what is in|what's in|inhaltsstoff)/.test(
-      combined
-    )
-  ) {
-    return bundles.length ? "bundle_contents" : "ingredients";
+  const explicit = requestedProductDetailIntent(message, bundles);
+  if (explicit) return explicit;
+  if (/^(waarom|why|warum|weshalb)\b/.test(normalize(message))) {
+    // Answer the reason for the last statement without silently changing entities.
+    if (previousIntent) return previousIntent;
   }
+  return previousIntent ||
+    requestedProductDetailIntent(latestAssistantMessage(history), bundles) ||
+    (bundles.length ? "bundle_contents" : products.length ? "product_info" : "general_skincare");
+}
 
-  if (
-    /(hoe gebruik|wanneer gebruik|gebruikswijze|how do i use|when do i use|wie benutze|wann benutze)/.test(
-      combined
-    )
-  ) {
-    return "usage";
-  }
-
-  if (
-    /(vegan|gluten|nut free|noten|allergen|parfum|fragrance|cosmos|certific|keurmerk)/.test(
-      combined
-    )
-  ) {
-    return "certifications";
-  }
-
-  if (/(combin|samen|together|pair|past bij|vertr[aä]gt sich)/.test(combined)) {
-    return "compatibility";
-  }
-
-  if (/(verschil|compare|versus|\bvs\b|welke is beter|which is better)/.test(combined)) {
-    return "comparison";
-  }
-
-  if (previousIntent) return previousIntent;
-  if (bundles.length) return "bundle_contents";
-  if (products.length) return "product_info";
-  return "general_skincare";
+function isSovahSampleIdentification(message: string): boolean {
+  const text = normalize(message);
+  if (!/\b(?:samples?|proefmonster(?:s|tje)?|proefverpakking|produktprobe|cremeprobe|probe|probchen)\b/.test(text)) return false;
+  if (/\b(?:ander merk|andere merk|another brand|different brand|third party|anderen? marke|fremdmarke|cerave|la roche posay|nivea|the ordinary|eucerin|cetaphil|clinique)\b/.test(text)) return false;
+  return /(?:welk[ea]? (?:creme|product)|wat (?:is|zit)|which (?:cream|product)|what (?:cream|product|is)|welche[rs]? (?:creme|produkt)|was ist|was steckt|welche.*probe|gekregen|received|bekommen|erhalten|(?:welk[ea]?|welches?|which).*?(?:sample|probe|probchen|proefmonster))/.test(text) &&
+    !/(kan ik .*krijgen|can i (?:get|order)|mochte.*bestellen|wie.*bestellen|bestel.*sample)/.test(text);
 }
 
 function buildConversationContext(
@@ -688,6 +675,18 @@ function isExplicitQuizRequest(message: string): boolean {
   );
 }
 
+function explicitProductLimit(message: string): 1 | 2 | null {
+  const text = normalize(message);
+  if (!/\b(?:product(?:en|s)?|produkt(?:e)?)\b/.test(text)) return null;
+  if (/(?:een of twee|one or two|ein oder zwei|1 (?:of|or|oder|tot) 2|1 2)\b/.test(text)) return 2;
+  const quantifier = /\b(?:maar|slechts|alleen|maximaal|hooguit|precies|only|just|at most|up to|exactly|maximum|no more than|nur|hochstens|maximal|genau) (een|one|ein(?:en)?|1|twee|two|zwei|2)\s+(?:sovah[ -])?(?:product(?:en|s)?|produkte?)/.exec(text);
+  if (!quantifier) {
+    if (/\b(?:twee|two|zwei|2) (?:sovah[ -])?(?:producten|products|produkte)\b/.test(text)) return 2;
+    return null;
+  }
+  return /^(een|one|ein(?:en)?|1)$/.test(quantifier[1]) ? 1 : 2;
+}
+
 function isLimitedProductRecommendationRequest(message: string): boolean {
   const text = normalize(message);
   const mentionsProducts = /(product|producten|products|produkt|produkte)/.test(text);
@@ -705,7 +704,7 @@ function isLimitedProductRecommendationRequest(message: string): boolean {
     /(geen|niet|zonder).{0,35}(volledige|complete|hele)?.{0,15}routine/.test(text) ||
     /(keine|ohne).{0,35}(vollstandige|komplette|ganze)?.{0,15}routine/.test(text);
 
-  return mentionsProducts && (asksForOneOrTwo || rejectsFullRoutine);
+  return explicitProductLimit(message) === 2 || (mentionsProducts && (asksForOneOrTwo || rejectsFullRoutine));
 }
 
 function isProductSeekingConcernRequest(message: string): boolean {
@@ -1162,39 +1161,10 @@ function inferIntent(message: string, products: Product[], bundles: Bundle[]): I
   if (isSupportRequest(message)) return "support";
   if (isExplicitQuizRequest(message)) return "routine_recommendation";
   if (isLimitedProductRecommendationRequest(message)) return "product_recommendation";
+  const detail = requestedProductDetailIntent(message, bundles);
+  if (detail) return detail;
   if (!products.length && isPersonalRecommendationRequest(message)) {
     return "routine_recommendation";
-  }
-  if (
-    /(ingredient|ingredients|inci|wat zit|wat bevat|bevat het|contains|what is in|what's in|was ist drin|inhaltsstoff)/.test(
-      text
-    )
-  ) {
-    return bundles.length ? "bundle_contents" : "ingredients";
-  }
-  if (
-    /(vegan|gluten|nut free|noten|noot|allergen|parfum|fragrance|cosmos|organic|organisch|natural origin|natuurlijke oorsprong|dermatologisch|dermatologically|cruelty|dierproef|certific|keurmerk)/.test(
-      text
-    )
-  ) {
-    return "certifications";
-  }
-  if (
-    /(hoe gebruik|wanneer gebruik|how do i use|when do i use|wie benutze|wann benutze|voor of na|before or after)/.test(
-      text
-    )
-  ) {
-    return "usage";
-  }
-  if (
-    /(samen gebruiken|kan ik .* combineren|combine with|use together|pair with|past .* bij|vertr[aä]gt sich)/.test(
-      text
-    )
-  ) {
-    return "compatibility";
-  }
-  if (/(verschil|compare|comparison|versus|\bvs\b|welke is beter|which is better)/.test(text)) {
-    return "comparison";
   }
   if (
     /(welke routine|routine opbouwen|build my routine|which routine|routine empfehlen|complete routine|simpele routine|persoonlijk advies|personal advice)/.test(text)
@@ -1444,6 +1414,11 @@ function publicBundleContext(bundle: Bundle, lang: Lang, intent: Intent) {
       type: product.type,
       routine_step: product.routine_step,
       description: product.description[lang],
+      ...(intent === "ingredients" ? {
+        key_ingredients: product.key_ingredients,
+        active_percentages: product.active_percentages,
+        inci: product.inci,
+      } : {}),
       ...(includeSafetyDetails
         ? {
             certifications: product.certifications,
@@ -1547,8 +1522,8 @@ Response rules:
 - Never mention or recommend a SOVAH product that is not present in selected_products or selected_bundles. If neither is supplied for a product question, ask one concise clarification question instead of inventing a recommendation.
 - Use careful cosmetic wording: a product or combination may support or improve the appearance of a concern, but never promise that it will completely remove marks, scars, pigmentation, texture or another concern.
 - For full routine selection, an uncertain skin type when a routine is requested, or an explicit request for the skin quiz: give a short helpful explanation and set handoff to "quiz". Do not build a personalized routine inside chat when the quiz is the better route.
-- Exception: when the customer explicitly asks for only 1-2 products or says they do not want a full routine, never suggest the quiz or individual products and set handoff to "none". If no matching Simple Routine is supplied, ask one concise question for their skin type or main concern. If a matching Simple Routine is supplied, recommend only that two-product Simple Routine and return its bundle ID so the routine card is shown.
-- A supplied selected product in this Simple Routine flow is an optional add-on. Mention at most one add-on in the written answer only when it directly matches the stated concern, and return its product ID for a normal link button. The Simple Routine gets the routine card; the add-on must never be presented as another routine or card.
+- Exception: when the customer asks for one or two products or says they do not want a full routine, never suggest the quiz or individual products when a matching two-product Simple Routine is supplied and set handoff to "none". If no matching Simple Routine is supplied, ask one concise question for their skin type or main concern. If a matching Simple Routine is supplied, recommend only that two-product Simple Routine and return its bundle ID so the routine card is shown.
+- Never suggest an add-on if the customer explicitly capped the number of products. Otherwise, a supplied selected product in this Simple Routine flow is an optional add-on. Mention at most one add-on in the written answer only when it directly matches the stated concern, and return its product ID for a normal link button. The Simple Routine gets the routine card; the add-on must never be presented as another routine or card.
 - For a matched Simple Routine, keep the answer compact and scannable: put the bold routine name on the first line and the two included product names on the next line. If there is an add-on, add one separate short paragraph starting with the bold label "Optional add-on:". Do not repeat the price or URL, and never ask whether the customer wants the routine card or add-on link because those controls are rendered automatically.
 - Never ask two recommendation clarification questions in a row. When the latest customer message answers the previous preference or concern question and a matching Simple Routine is supplied, recommend it immediately. Do not ask whether they prefer gel, serum or cream in the Simple Routine flow.
 - For order, shipping, return, refund or customer-service questions: set handoff to "support". Do not invent store-policy details.
@@ -2079,6 +2054,17 @@ function deterministicFallback(args: {
         .map(([name, percentage]) => `${name} ${percentage}`)
         .join(", ");
       const highlights = product.key_ingredients.slice(0, 6).join(", ");
+      if (/\b(inci|complete ingredient|full ingredient|volledige ingredient|komplette? inhaltsstoff|vollstandige? inhaltsstoff)/.test(normalize(args.message))) {
+        return {
+          reply: product.inci.length ? `**${product.title}**\n\nINCI: ${product.inci.join(", ")}` : tr(
+            args.lang,
+            "De volledige ingrediëntenlijst is niet bevestigd. Controleer het etiket van je verpakking.",
+            "The full ingredient list is not confirmed. Check the label on your packaging.",
+            "Die vollständige Zutatenliste ist nicht bestätigt. Schau auf das Etikett deiner Verpackung."
+          ),
+          actions: [productAction(product, args.lang)],
+        };
+      }
       return {
         reply: `${product.description[args.lang]}\n\n${tr(
           args.lang,
@@ -2090,9 +2076,43 @@ function deterministicFallback(args: {
       };
     }
     if (args.intent === "usage") {
+      if (/^(waarom|why|warum|weshalb)\b/.test(normalize(args.message))) {
+        return {
+          reply: tr(
+            args.lang,
+            "Bedoel je waarom je het op dat moment aanbrengt, of waarom je de stappen in die volgorde gebruikt?",
+            "Do you mean why to use it at that time, or why to apply the steps in that order?",
+            "Meinst du, warum du es zu dieser Zeit aufträgst, oder warum die Reihenfolge wichtig ist?"
+          ),
+          actions: [],
+        };
+      }
       return {
-        reply: `${product.usage[args.lang]} ${product.when_to_use[args.lang]}`,
+        reply: unique([product.usage[args.lang], product.when_to_use[args.lang]]).filter(Boolean).join(" "),
         actions: [productAction(product, args.lang)],
+      };
+    }
+    if (args.intent === "compatibility") {
+      const other = args.products[1];
+      if (!other) {
+        return {
+          reply: tr(
+            args.lang,
+            `Met welk product wil je **${product.title}** combineren? Stuur de volledige naam of ingrediëntenlijst, dan kan ik gerichter helpen.`,
+            `Which product do you want to use with **${product.title}**? Share the full name or ingredient list so I can help more specifically.`,
+            `Mit welchem Produkt möchtest du **${product.title}** kombinieren? Nenne den vollständigen Namen oder die Inhaltsstoffe, dann kann ich gezielter helfen.`
+          ),
+          actions: [],
+        };
+      }
+      return {
+        reply: tr(
+          args.lang,
+          `Voor **${product.title}** en **${other.title}** is geen combinatieadvies bevestigd in de productinformatie. Volg het etiket van beide producten.`,
+          `The product information does not confirm how to combine **${product.title}** and **${other.title}**. Follow the directions on each label.`,
+          `Die Produktinformationen geben keine Empfehlung zur gemeinsamen Anwendung von **${product.title}** und **${other.title}**. Beachte die Hinweise auf beiden Etiketten.`
+        ),
+        actions: [],
       };
     }
     if (args.intent === "certifications") {
@@ -2222,6 +2242,73 @@ export async function POST(req: Request) {
     );
   }
 
+  const sample = isSovahSampleIdentification(message)
+    ? productsById.get("peptide-ageless-am-pm-cream")
+    : null;
+  if (sample) {
+    return jsonResponse({
+      reply: tr(
+        lang,
+        `Het SOVAH-proefmonster is **${sample.title}**, onze crème voor de ochtend en avond.`,
+        `The SOVAH sample is **${sample.title}**, our morning and evening cream.`,
+        `Die SOVAH-Probe ist **${sample.title}**, unsere Creme für morgens und abends.`
+      ),
+      actions: suppressPreviouslySentProductCards(
+        [productAction(sample, lang)],
+        previousContext.product_ids,
+        message
+      ),
+      lang,
+      context: buildConversationContext("product_info", [sample], []),
+    }, 200, origin, { "X-SOVAH-AI-Used": "0" });
+  }
+
+  const productLimit = explicitProductLimit(message);
+  const wantsOne = productLimit === 1;
+  const priorAskedOne = /(?:dan kies ik een product|then i will choose one product|dann wahle ich ein produkt)/.test(normalize(latestAssistantMessage(history)));
+  if (wantsOne || (priorAskedOne && simpleRoutineTarget(message))) {
+    const product = focusedProductForMessage(message) || simpleRoutineForMessage(message)?.product_ids
+      .map((id) => productsById.get(id))
+      .find((item) => item && item.routine_step !== "cleanse");
+    return jsonResponse({
+      reply: product ? targetedConcernProductReply(product, lang) : tr(
+        lang,
+        "Wat is je huidtype of belangrijkste huiddoel? Dan kies ik één product.",
+        "What is your skin type or main skin goal? Then I will choose one product.",
+        "Was ist dein Hauttyp oder wichtigstes Hautziel? Dann wähle ich ein Produkt."
+      ),
+      actions: product ? suppressPreviouslySentProductCards([productAction(product, lang)], previousContext.product_ids, message) : [],
+      lang,
+      context: buildConversationContext("product_recommendation", product ? [product] : [], []),
+    }, 200, origin, { "X-SOVAH-AI-Used": "0" });
+  }
+
+  const rejectsBundle = /\b(?:geen (?:(?:volledige|hele) )?(?:set|bundel)|zonder (?:set|bundel)|no (?:set|bundle)|not a (?:set|bundle)|without (?:a )?(?:set|bundle)|kein(?:e|en)? (?:set|bundle)|ohne (?:set|bundle))\b/.test(normalize(message));
+  const priorAskedTwo = /(?:dan kies ik twee losse producten|then i will choose two individual products|dann wahle ich zwei einzelne produkte)/.test(normalize(latestAssistantMessage(history)));
+  if ((productLimit === 2 && rejectsBundle) || (priorAskedTwo && simpleRoutineTarget(message))) {
+    const products = (simpleRoutineForMessage(message)?.product_ids || [])
+      .map((id) => productsById.get(id))
+      .filter((item): item is Product => Boolean(item))
+      .slice(0, 2);
+    const [cleanser, moisturizer] = products;
+    return jsonResponse({
+      reply: cleanser && moisturizer ? tr(
+        lang,
+        `Als twee losse producten zou ik **${cleanser.title}** kiezen om te reinigen en **${moisturizer.title}** om te hydrateren. Je hoeft geen set te kopen.`,
+        `For two individual products, I would choose **${cleanser.title}** for cleansing and **${moisturizer.title}** for hydration. You do not need to buy a set.`,
+        `Als zwei Einzelprodukte würde ich **${cleanser.title}** zur Reinigung und **${moisturizer.title}** zur Feuchtigkeitspflege wählen. Ein Set brauchst du nicht.`
+      ) : tr(
+        lang,
+        "Wat is je huidtype of belangrijkste huiddoel? Dan kies ik twee losse producten.",
+        "What is your skin type or main skin goal? Then I will choose two individual products.",
+        "Was ist dein Hauttyp oder wichtigstes Hautziel? Dann wähle ich zwei einzelne Produkte."
+      ),
+      actions: suppressPreviouslySentProductCards(products.map((item) => productAction(item, lang)), previousContext.product_ids, message),
+      lang,
+      context: buildConversationContext("product_recommendation", products, []),
+    }, 200, origin, { "X-SOVAH-AI-Used": "0" });
+  }
+
   const scarFlow = scarConcernFlow(message, history, lang);
   if (scarFlow) {
     return jsonResponse(
@@ -2244,6 +2331,7 @@ export async function POST(req: Request) {
   const targetedConcernProduct =
     isProductSeekingConcernRequest(message) &&
     !isExplicitFullRoutineRequest(message) &&
+    !isLimitedProductRecommendationRequest(message) &&
     !hasExplicitProductMention(message)
       ? focusedProductForMessage(message)
       : null;
@@ -2296,7 +2384,7 @@ export async function POST(req: Request) {
   const matchedFullRoutine = explicitFullRoutineRequest
     ? fullRoutineForMessage(message)
     : null;
-  const matchedAddOn = limitedProductRequest ? addOnForMessage(message) : null;
+  const matchedAddOn = limitedProductRequest && !productLimit ? addOnForMessage(message) : null;
   const deterministicProducts = limitedProductRequest
     ? matchedAddOn
       ? [matchedAddOn]
@@ -2327,7 +2415,7 @@ export async function POST(req: Request) {
       return jsonResponse(
         {
           reply: directCompatibility.reply,
-          actions: directCompatibility.actions,
+          actions: suppressPreviouslySentProductCards(directCompatibility.actions, previousContext.product_ids, message),
           lang,
           context: buildConversationContext(
             "compatibility",
@@ -2351,13 +2439,23 @@ export async function POST(req: Request) {
   const followsSimpleRoutineQuestion =
     !explicitFullRoutineRequest &&
     Boolean(simpleRoutineTarget(message)) &&
-    /(huidtype|huidklacht|voorkeur|prioriteit|hydratatie|donkere vlekken|skin type|skin concern|prefer|prioriti[sz]e|hydration|dark spots?|brightening|hauttyp|hautziel|bevorzug|prioritat|feuchtigkeit|pigmentflecken|simple routine|gel|serum|cream|creme)/.test(
+    !previousContext.product_ids.length && !previousContext.bundle_ids.length &&
+    /(huidtype|huidklacht|voorkeur|skin type|skin concern|prefer|hauttyp|hautziel|bevorzug|simple routine)/.test(
       latestAssistant
     );
+  const currentDetail = requestedProductDetailIntent(message, selectedBundles);
   const contextualFollowUp =
-    isContextDependentFollowUp(message) || followsSimpleRoutineQuestion;
+    isContextDependentFollowUp(message) || followsSimpleRoutineQuestion ||
+    ((Boolean(currentDetail) || explicitlyRequestsProductCard(message)) && !selectedProducts.length && !selectedBundles.length);
 
   if (contextualFollowUp) {
+    if (currentDetail === "compatibility" && explicitlyMentionedProducts(message).length === 1 &&
+        /\b(het|dit|dat|die|deze|hem|it|this|that|them|ihn|es|das|damit)\b/.test(normalize(message))) {
+      const explicit = explicitlyMentionedProducts(message)[0];
+      const prior = previousContext.product_ids.map((id) => productsById.get(id))
+        .find((product) => product && product.id !== explicit.id);
+      if (prior) selectedProducts = [prior, explicit];
+    }
     if (!selectedProducts.length) {
       selectedProducts = previousContext.product_ids
         .map((id) => productsById.get(id))
@@ -2368,7 +2466,7 @@ export async function POST(req: Request) {
       }
     }
 
-    if (!selectedBundles.length) {
+    if (!selectedBundles.length && !selectedProducts.length) {
       selectedBundles = previousContext.bundle_ids
         .map((id) => bundlesById.get(id))
         .filter((item): item is Bundle => Boolean(item));
@@ -2389,7 +2487,8 @@ export async function POST(req: Request) {
     const simpleRoutine = followsSimpleRoutineQuestion
       ? simpleRoutineForMessage(message)
       : null;
-    const followUpAddOn = followsSimpleRoutineQuestion
+    const followUpAddOn = followsSimpleRoutineQuestion &&
+      !/(twee producten|two products|zwei produkte)/.test(latestAssistant)
       ? addOnForMessage(message)
       : null;
     if (followUpAddOn) {
@@ -2403,6 +2502,18 @@ export async function POST(req: Request) {
       selectedBundles = [simpleRoutine];
       intent = "product_recommendation";
       simpleRoutineFollowUp = true;
+    }
+  }
+
+  if (intent === "compatibility") {
+    const direct = directAvoidanceCompatibility(selectedProducts, lang);
+    if (direct) {
+      return jsonResponse({
+        reply: direct.reply,
+        actions: suppressPreviouslySentProductCards(direct.actions, previousContext.product_ids, message),
+        lang,
+        context: buildConversationContext(intent, selectedProducts, selectedBundles),
+      }, 200, origin, { "X-SOVAH-AI-Used": "0" });
     }
   }
 
@@ -2500,6 +2611,16 @@ export async function POST(req: Request) {
       .map((id) => productsById.get(id))
       .filter((item): item is Product => Boolean(item))
       .slice(0, 4);
+  }
+
+  if (explicitlyRequestsProductCard(message) && !currentDetail && selectedProducts.length === 1 && !selectedBundles.length) {
+    const product = selectedProducts[0];
+    return jsonResponse({
+      reply: tr(lang, `Hier is **${product.title}**.`, `Here is **${product.title}**.`, `Hier ist **${product.title}**.`),
+      actions: [productAction(product, lang)],
+      lang,
+      context: buildConversationContext("product_info", [product], []),
+    }, 200, origin, { "X-SOVAH-AI-Used": "0" });
   }
 
   let answer: AnswerResult | null = null;
