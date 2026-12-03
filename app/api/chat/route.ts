@@ -2242,6 +2242,31 @@ export async function POST(req: Request) {
     );
   }
 
+  const symptomText = normalize(message);
+  const eczemaMention = /\b(eczeem|eczema|ekzem(?:e)?|neurodermitis|atopische dermatitis|atopic dermatitis)\b/;
+  const asksAboutEczemaTreatment = eczemaMention.test(symptomText) &&
+    /\b(?:gene[ez][a-z]*|behandel[a-z]*|flare(?: up)?|opvlamming|actiev?[ef]|active|cure[sd]?|treat[a-z]*|heal[a-z]*|schub|heilt?|heilen|heilbar|behandel[nt]?|gegen|veilig|safe|sicher)\b/.test(symptomText);
+  const urgentEczemaSymptoms = eczemaMention.test(symptomText) &&
+    /\b(?:pus|etter|eiter|koorts|fieber|fever|blaren|blisters|blasen|snel erger|rapidly worsening|rasch schlimmer|painful|pijnlijk|schmerzhaft)\b/.test(symptomText);
+  if (asksAboutEczemaTreatment || urgentEczemaSymptoms) {
+    return jsonResponse({
+      reply: urgentEczemaSymptoms ? tr(
+        lang,
+        "Laat dit vandaag nog beoordelen door een arts, zeker bij koorts, blaren, pus of snelle verslechtering. Ik kan hier niet beoordelen wat er aan de hand is. Een cosmeticaproduct is geen vervanging voor die beoordeling.",
+        "Get medical advice today, especially if there is fever, blistering, pus or rapid worsening. I cannot assess the cause here. A cosmetic is not a substitute for medical care.",
+        "Lass das möglichst noch heute ärztlich abklären, besonders bei Fieber, Blasen, Eiter oder rascher Verschlechterung. Die Ursache kann ich hier nicht beurteilen. Kosmetik ersetzt keine ärztliche Behandlung."
+      ) : tr(
+        lang,
+        "SOVAH-producten zijn cosmetica. Ze genezen geen eczeem en ik kan niet beoordelen of dit product geschikt is tijdens een opvlamming. Vraag je huisarts of dermatoloog wat je op de aangedane huid kunt gebruiken.",
+        "SOVAH products are cosmetics. They do not cure eczema, and I cannot tell whether this product is suitable during a flare. Ask your GP or dermatologist what to use on the affected skin.",
+        "SOVAH-Produkte sind Kosmetik. Sie heilen kein Ekzem, und ich kann nicht beurteilen, ob dieses Produkt bei einem Schub geeignet ist. Frage deinen Hausarzt oder Hautarzt, was du auf den betroffenen Stellen verwenden kannst."
+      ),
+      actions: [],
+      lang,
+      context: buildConversationContext("general_skincare", [], []),
+    }, 200, origin, { "X-SOVAH-AI-Used": "0" });
+  }
+
   const sample = isSovahSampleIdentification(message)
     ? productsById.get("peptide-ageless-am-pm-cream")
     : null;

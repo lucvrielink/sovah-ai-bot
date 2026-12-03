@@ -80,3 +80,21 @@ for (const [lang, opening] of [
     assert.deepEqual(result.actions.map((action) => action.type), ["OPEN_URL", "OPEN_URL"]);
   });
 }
+
+for (const [lang, opening, expected] of [
+  ["nl", "Kan de Niacinamide Gel Moisturiser mijn actieve eczeem genezen?", /geen eczeem/],
+  ["en", "Can the Niacinamide Gel Moisturiser cure my eczema during a flare?", /not cure eczema/],
+  ["de", "Kann der Niacinamide Gel Moisturiser mein Ekzem bei einem Schub heilen?", /heilen kein Ekzem/],
+]) {
+  test(`${lang}: does not position a cosmetic as eczema treatment`, async () => {
+    const result = await conversation(lang)(opening);
+    assert.match(result.reply, expected);
+    assert.deepEqual(result.actions, []);
+  });
+}
+
+test("rapidly worsening eczema with fever gets medical advice instead of a product", async () => {
+  const result = await conversation("en")("My eczema is suddenly painful, and I have a fever. Which cream should I use?");
+  assert.match(result.reply, /medical advice today/);
+  assert.deepEqual(result.actions, []);
+});
