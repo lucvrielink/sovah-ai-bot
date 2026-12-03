@@ -1763,7 +1763,7 @@ function ensureHandoffCopy(
 
 function explicitlyRequestsProductCard(message: string): boolean {
   const text = normalize(message);
-  return /(product\\s*(?:card|kaart|page|pagina|link)|productkaart|productkaartje|productpagina|productlink|link(?:je)?|url|kaart(?:je)?|card|stuur.*(?:product|kaart|link)|toon.*(?:product|kaart|link)|laat.*(?:product|kaart|link).*zien|show.*(?:product|card|link)|send.*(?:product|card|link)|zeige.*(?:produkt|karte|link)|schick.*(?:produkt|karte|link)|add to cart|in winkelwagen|kopen|bestellen|buy|purchase|kauf|bestell)/.test(text);
+  return /(product\s*(?:card|kaart|page|pagina|link)|productkaart|productkaartje|productpagina|productlink|link(?:je)?|url|kaart(?:je)?|card|stuur.*(?:product|kaart|link)|toon.*(?:product|kaart|link)|laat.*(?:product|kaart|link).*zien|show.*(?:product|card|link)|send.*(?:product|card|link)|zeige.*(?:produkt|karte|link)|schick.*(?:produkt|karte|link)|add to cart|in winkelwagen|kopen|bestellen|buy|purchase|kauf|bestell)/.test(text);
 }
 
 function buildActions(
