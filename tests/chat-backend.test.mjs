@@ -109,3 +109,18 @@ test("active-flare follow-up uses the immediately preceding eczema context", asy
   assert.match(result.reply, /niet beoordelen.*opvlamming/);
   assert.deepEqual(result.actions, []);
 });
+
+for (const [lang, opening, followUp] of [
+  ["nl", "Mijn wangen trekken na het wassen. Waar begin ik?", "Als ik maar één ding koop, welk dan?"],
+  ["en", "My cheeks feel tight after washing. Where do I start?", "If I only buy one thing, which one?"],
+  ["de", "Meine Haut schuppt im Winter, aber ich möchte keine sieben Schritte.", "Wenn ich nur ein Produkt kaufe, welches?"],
+]) {
+  test(`${lang}: a one-item purchase follow-up uses an earlier skin concern`, async () => {
+    const ask = conversation(lang);
+    await ask(opening);
+    const result = await ask(followUp);
+    assert.equal(result.context.product_ids.length, 1);
+    assert.deepEqual(result.context.bundle_ids, []);
+    assert.equal(result.actions.length, 1);
+  });
+}

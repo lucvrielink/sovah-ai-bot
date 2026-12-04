@@ -675,8 +675,14 @@ function isExplicitQuizRequest(message: string): boolean {
   );
 }
 
+function colloquialSinglePurchaseRequest(message: string): boolean {
+  const text = normalize(message);
+  return /\b(?:als ik (?:maar|slechts) (?:een|1) (?:ding|item|product) (?:koop|neem|kies)|if i (?:only |just )?(?:buy|get|pick|choose) (?:only |just )?one (?:thing|item|product)|wenn ich (?:nur|blo[ßs]) (?:ein|eins) (?:ding|produkt) (?:kaufe|nehme|wahle))\b/.test(text);
+}
+
 function explicitProductLimit(message: string): 1 | 2 | null {
   const text = normalize(message);
+  if (colloquialSinglePurchaseRequest(message)) return 1;
   if (!/\b(?:product(?:en|s)?|produkt(?:e)?)\b/.test(text)) return null;
   if (/(?:een of twee|one or two|ein oder zwei|1 (?:of|or|oder|tot) 2|1 2)\b/.test(text)) return 2;
   const quantifier = /\b(?:maar|slechts|alleen|maximaal|hooguit|precies|only|just|at most|up to|exactly|maximum|no more than|nur|hochstens|maximal|genau) (een|one|ein(?:en)?|1|twee|two|zwei|2)\s+(?:sovah[ -])?(?:product(?:en|s)?|produkte?)/.exec(text);
@@ -784,7 +790,7 @@ function simpleRoutineTarget(message: string): SimpleRoutineTarget | null {
   if (/(normale huid|normal skin|normale haut|^normaal$|^normal$)/.test(text)) {
     return "normal";
   }
-  if (/(droge huid|hydratatie|vochtarme huid|diepe hydratatie|dry skin|hydration|deep hydration|dehydrated skin|trockene haut|feuchtigkeit|dehydrierte haut|^droog$|^dry$|^trocken$)/.test(text)) {
+  if (/(droge huid|hydratatie|vochtarme huid|diepe hydratatie|wangen trekken na het wassen|huid schilfert in de winter|dry skin|hydration|deep hydration|dehydrated skin|cheeks feel tight after washing|skin flakes in winter|trockene haut|feuchtigkeit|dehydrierte haut|haut schuppt im winter|wangen spannen nach dem waschen|^droog$|^dry$|^trocken$)/.test(text)) {
     return "dry";
   }
   return null;
@@ -1514,7 +1520,9 @@ function buildAnswerSystemPrompt(lang: Lang): string {
   return `You are the SOVAH skincare assistant. Answer in ${languageName}.
 
 Response rules:
+- Write every customer-facing sentence, question, heading, and generic skincare term entirely in ${languageName}. Catalog descriptions, examples, and prior replies may be in another language; use them as facts, not as wording to copy. Never switch languages mid-sentence. The only exceptions are official product names and literal INCI names.
 - Use natural, idiomatic customer-facing language; avoid literal translations and awkward compound words.
+- Treat the customer's earlier descriptions of their skin and goals as context for the current question. Do not ask for a skin type or concern again if the customer already supplied it or described clear signs that let you give a useful conditional answer. A follow-up asking why or how needs an explanation first, not another intake question.
 - Keep official product names and INCI names exactly as supplied. In Dutch, prefer “hydraterende crème” over a literal phrase such as “vochtrijke crème”.
 - Answer the latest question first, naturally and concisely. Usually use 2-4 short sentences or a short list, with at most one clear next step.
 - Continue short follow-ups such as "doe maar", "ja graag", "go ahead" and "tell me more" from the recent context.
@@ -2295,9 +2303,15 @@ export async function POST(req: Request) {
 
   const productLimit = explicitProductLimit(message);
   const wantsOne = productLimit === 1;
+  const knownSingleProductConcern = wantsOne && !simpleRoutineTarget(message) && !focusedProductForMessage(message)
+    ? [...history].reverse().filter((item) => /^user:/i.test(item))
+      .map(stripHistoryPrefix)
+      .find((item) => simpleRoutineTarget(item) || focusedProductForMessage(item))
+    : undefined;
   const priorAskedOne = /(?:dan kies ik een product|then i will choose one product|dann wahle ich ein produkt)/.test(normalize(latestAssistantMessage(history)));
   if (wantsOne || (priorAskedOne && simpleRoutineTarget(message))) {
-    const product = focusedProductForMessage(message) || simpleRoutineForMessage(message)?.product_ids
+    const concern = knownSingleProductConcern || message;
+    const product = focusedProductForMessage(concern) || simpleRoutineForMessage(concern)?.product_ids
       .map((id) => productsById.get(id))
       .find((item) => item && item.routine_step !== "cleanse");
     return jsonResponse({
