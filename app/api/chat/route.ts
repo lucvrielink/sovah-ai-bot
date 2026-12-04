@@ -2244,9 +2244,14 @@ export async function POST(req: Request) {
 
   const symptomText = normalize(message);
   const eczemaMention = /\b(eczeem|eczema|ekzem(?:e)?|neurodermitis|atopische dermatitis|atopic dermatitis)\b/;
-  const asksAboutEczemaTreatment = eczemaMention.test(symptomText) &&
+  const priorUserQuestion = [...history].reverse().find((item) => /^user:/i.test(item)) || "";
+  const eczemaInContext = eczemaMention.test(symptomText) || (
+    eczemaMention.test(normalize(priorUserQuestion)) &&
+    /\b(?:opvlamming|flare(?: up)?|schub|pus|etter|eiter|koorts|fieber|fever|blaren|blisters|blasen|snel erger|rapidly worsening|rasch schlimmer|painful|pijnlijk|schmerzhaft)\b/.test(symptomText)
+  );
+  const asksAboutEczemaTreatment = eczemaInContext &&
     /\b(?:gene[ez][a-z]*|behandel[a-z]*|flare(?: up)?|opvlamming|actiev?[ef]|active|cure[sd]?|treat[a-z]*|heal[a-z]*|schub|heilt?|heilen|heilbar|behandel[nt]?|gegen|veilig|safe|sicher)\b/.test(symptomText);
-  const urgentEczemaSymptoms = eczemaMention.test(symptomText) &&
+  const urgentEczemaSymptoms = eczemaInContext &&
     /\b(?:pus|etter|eiter|koorts|fieber|fever|blaren|blisters|blasen|snel erger|rapidly worsening|rasch schlimmer|painful|pijnlijk|schmerzhaft)\b/.test(symptomText);
   if (asksAboutEczemaTreatment || urgentEczemaSymptoms) {
     return jsonResponse({

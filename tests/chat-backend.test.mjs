@@ -5,12 +5,15 @@ delete process.env.OPENAI_API_KEY;
 const { POST } = await import("../app/api/chat/route.ts");
 const sampleId = "peptide-ageless-am-pm-cream";
 
+let fixtureCount = 0;
 function conversation(lang) {
+  const localFixtureAddress = `192.0.2.${++fixtureCount}`;
   let context;
   const history = [];
   return async (message) => {
     const response = await POST(new Request("http://localhost/api/chat", {
       method: "POST",
+      headers: { "x-real-ip": localFixtureAddress },
       body: JSON.stringify({ message, history, context, lang }),
     }));
     assert.equal(response.status, 200);
@@ -96,5 +99,13 @@ for (const [lang, opening, expected] of [
 test("rapidly worsening eczema with fever gets medical advice instead of a product", async () => {
   const result = await conversation("en")("My eczema is suddenly painful, and I have a fever. Which cream should I use?");
   assert.match(result.reply, /medical advice today/);
+  assert.deepEqual(result.actions, []);
+});
+
+test("active-flare follow-up uses the immediately preceding eczema context", async () => {
+  const ask = conversation("nl");
+  await ask("Kan deze crème mijn eczeem genezen, ja of nee?");
+  const result = await ask("Kan ik die combineren met een zuur als ik nu een opvlamming heb?");
+  assert.match(result.reply, /niet beoordelen.*opvlamming/);
   assert.deepEqual(result.actions, []);
 });
