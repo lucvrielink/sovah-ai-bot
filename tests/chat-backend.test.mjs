@@ -14,7 +14,7 @@ function conversation(lang) {
     const response = await POST(new Request("http://localhost/api/chat", {
       method: "POST",
       headers: { "x-real-ip": localFixtureAddress },
-      body: JSON.stringify({ message, history, context, lang }),
+      body: JSON.stringify({ message, history: history.slice(-6), context, lang }),
     }));
     assert.equal(response.status, 200);
     const result = await response.json();
@@ -124,3 +124,52 @@ for (const [lang, opening, followUp] of [
     assert.equal(result.actions.length, 1);
   });
 }
+
+for (const [lang, opening, use, ingredients, schedule, limit, sample] of [
+  ["nl", "Mijn wangen trekken na het wassen. Waar begin ik?", "Kan ik dan mijn huidige schuimende reiniger gewoon blijven gebruiken?", "Welke ingrediënten zijn hier belangrijk?", "Wat doe ik 's ochtends en wat 's avonds?", "Als ik maar één ding koop, welk dan?", "Welke crème zat in het zakje dat SOVAH weggaf?"],
+  ["en", "My cheeks feel tight after washing. Where do I start?", "Should I keep using my current foaming cleanser then?", "Which ingredients matter here?", "What do I do in the morning and what at night?", "If I buy only one thing, which one?", "Which cream was in the sachet SOVAH gave out?"],
+  ["de", "Meine Wangen spannen nach dem Waschen. Womit fange ich an?", "Kann ich meinen jetzigen schäumenden Reiniger dann weiterverwenden?", "Welche Inhaltsstoffe sind hier wichtig?", "Was mache ich morgens und was abends?", "Wenn ich nur eine Sache kaufe, welche?", "Welche Creme war in dem Sachet, das SOVAH verschenkt hat?"],
+]) {
+  test(`${lang}: sachet giveaway identifies exact product deterministically`, async () => {
+    const result = await conversation(lang)(sample);
+    assert.deepEqual(result.context.product_ids, [sampleId]);
+    assert.match(result.reply, /Peptide Ageless AM\/PM Cream/);
+    assert.equal(result.actions.length, 1);
+  });
+
+  test(`${lang}: fifth turn keeps concern after opener rolls out of widget history`, async () => {
+    const ask = conversation(lang);
+    for (const q of [opening,use,ingredients,schedule]) await ask(q);
+    const result = await ask(limit);
+    assert.equal(result.context.skin_concern, "dry");
+    assert.deepEqual(result.context.product_ids, ["nourishing-rich-cream-fragrance-free"]);
+    assert.deepEqual(result.context.bundle_ids, []);
+  });
+}
+
+test("unidentified sachet or explicitly third-party sachet gets no assumed SOVAH product", async () => {
+  for (const question of ["What cream was in the sachet?", "Which cream was in the CeraVe sample sachet?"]) {
+    const result = await conversation("en")(question);
+    assert.ok(!result.context.product_ids.includes(sampleId));
+  }
+});
+
+test("a newly stated skin concern replaces old concern", async () => {
+  const ask = conversation("en");
+  await ask("I usually have dry skin.");
+  const answer = await ask("Actually my main problem is sensitive skin now. What would help?");
+  assert.equal(answer.context.skin_concern, "sensitive");
+  const one = await ask("If I buy only one thing, which one?");
+  assert.deepEqual(one.context.product_ids, ["sensitive-skin-moisturiser-fragrance-free"]);
+});
+
+test("buying comparison doesn't resend a card, explicit product link request still does", async () => {
+  const ask = conversation("en");
+  const first = await ask("My dry skin needs a single cream. Recommend exactly one product.");
+  assert.equal(first.actions.length, 1);
+  const second = await ask("If I buy only one thing, which one?");
+  assert.deepEqual(second.context.product_ids, first.context.product_ids);
+  assert.deepEqual(second.actions, []);
+  const link = await ask("Could you send the product link again?");
+  assert.equal(link.actions.length, 1);
+});

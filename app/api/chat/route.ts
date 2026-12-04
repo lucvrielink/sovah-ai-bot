@@ -178,6 +178,7 @@ type ConversationContext = {
   product_ids: string[];
   bundle_ids: string[];
   intent: Intent | null;
+  skin_concern: SimpleRoutineTarget | null;
 };
 
 type RequestBody = {
@@ -384,6 +385,7 @@ function parseConversationContext(value: unknown): ConversationContext {
     product_ids: [],
     bundle_ids: [],
     intent: null,
+    skin_concern: null,
   };
 
   if (!value || typeof value !== "object") return empty;
@@ -426,7 +428,8 @@ function parseConversationContext(value: unknown): ConversationContext {
       ? (raw.intent as Intent)
       : null;
 
-  return { product_ids, bundle_ids, intent };
+  const skin_concern = typeof raw.skin_concern === "string" && SIMPLE_ROUTINE_TARGETS.includes(raw.skin_concern as SimpleRoutineTarget) ? raw.skin_concern as SimpleRoutineTarget : null;
+  return { product_ids, bundle_ids, intent, skin_concern };
 }
 
 function detectLanguage(message: string, forced: unknown): Lang {
@@ -651,7 +654,9 @@ function inferFollowUpIntent(
 
 function isSovahSampleIdentification(message: string): boolean {
   const text = normalize(message);
-  if (!/\b(?:samples?|proefmonster(?:s|tje)?|proefverpakking|produktprobe|cremeprobe|probe|probchen)\b/.test(text)) return false;
+  const isSampleWord = /\b(?:samples?|proefmonster(?:s|tje)?|proefverpakking|produktprobe|cremeprobe|probe|probchen)\b/.test(text);
+  const isSovahSachet = /\bsovah\b/.test(text) && /\b(?:zakje|sachet|tutchen|probepackung)\b/.test(text);
+  if (!isSampleWord && !isSovahSachet) return false;
   if (/\b(?:ander merk|andere merk|another brand|different brand|third party|anderen? marke|fremdmarke|cerave|la roche posay|nivea|the ordinary|eucerin|cetaphil|clinique)\b/.test(text)) return false;
   return /(?:welk[ea]? (?:creme|product)|wat (?:is|zit)|which (?:cream|product)|what (?:cream|product|is)|welche[rs]? (?:creme|produkt)|was ist|was steckt|welche.*probe|gekregen|received|bekommen|erhalten|(?:welk[ea]?|welches?|which).*?(?:sample|probe|probchen|proefmonster))/.test(text) &&
     !/(kan ik .*krijgen|can i (?:get|order)|mochte.*bestellen|wie.*bestellen|bestel.*sample)/.test(text);
@@ -660,10 +665,12 @@ function isSovahSampleIdentification(message: string): boolean {
 function buildConversationContext(
   intent: Intent,
   products: Product[],
-  bundles: Bundle[]
+  bundles: Bundle[],
+  skin_concern: SimpleRoutineTarget | null
 ): ConversationContext {
   return {
     intent,
+    skin_concern,
     product_ids: unique(products.map((product) => product.id)).slice(0, 3),
     bundle_ids: unique(bundles.map((bundle) => bundle.id)).slice(0, 2),
   };
@@ -677,7 +684,7 @@ function isExplicitQuizRequest(message: string): boolean {
 
 function colloquialSinglePurchaseRequest(message: string): boolean {
   const text = normalize(message);
-  return /\b(?:als ik (?:maar|slechts) (?:een|1) (?:ding|item|product) (?:koop|neem|kies)|if i (?:only |just )?(?:buy|get|pick|choose) (?:only |just )?one (?:thing|item|product)|wenn ich (?:nur|blo[ßs]) (?:ein|eins) (?:ding|produkt) (?:kaufe|nehme|wahle))\b/.test(text);
+  return /\b(?:als ik (?:maar|slechts) (?:een|1) (?:ding|item|product) (?:koop|neem|kies)|if i (?:only |just )?(?:buy|get|pick|choose) (?:only |just )?one (?:thing|item|product)|wenn ich (?:nur|blo[ßs]) (?:(?:ein|eins) (?:ding|produkt)|eine sache) (?:kaufe|nehme|wahle))\b/.test(text);
 }
 
 function explicitProductLimit(message: string): 1 | 2 | null {
@@ -757,15 +764,8 @@ function isExplicitFullRoutineRequest(message: string): boolean {
   return asksForFull && Boolean(simpleRoutineTarget(message));
 }
 
-type SimpleRoutineTarget =
-  | "dry"
-  | "normal"
-  | "sensitive"
-  | "oily"
-  | "combination"
-  | "aging"
-  | "acne"
-  | "dull";
+const SIMPLE_ROUTINE_TARGETS = ["dry", "normal", "sensitive", "oily", "combination", "aging", "acne", "dull"] as const;
+type SimpleRoutineTarget = typeof SIMPLE_ROUTINE_TARGETS[number];
 
 function simpleRoutineTarget(message: string): SimpleRoutineTarget | null {
   const text = normalize(message);
@@ -796,8 +796,7 @@ function simpleRoutineTarget(message: string): SimpleRoutineTarget | null {
   return null;
 }
 
-function simpleRoutineForMessage(message: string): Bundle | null {
-  const target = simpleRoutineTarget(message);
+function simpleRoutineForTarget(target: SimpleRoutineTarget | null): Bundle | null {
   if (!target) return null;
   const bundleIdByTarget: Record<SimpleRoutineTarget, string> = {
     dry: "simple-dry-routine",
@@ -810,6 +809,10 @@ function simpleRoutineForMessage(message: string): Bundle | null {
     dull: "simple-dull-skin-routine",
   };
   return bundlesById.get(bundleIdByTarget[target]) || null;
+}
+
+function simpleRoutineForMessage(message: string): Bundle | null {
+  return simpleRoutineForTarget(simpleRoutineTarget(message));
 }
 
 function fullRoutineForMessage(message: string): Bundle | null {
@@ -1746,7 +1749,10 @@ function ensureHandoffCopy(
 
 function explicitlyRequestsProductCard(message: string): boolean {
   const text = normalize(message);
-  return /(product\s*(?:card|kaart|page|pagina|link)|productkaart|productkaartje|productpagina|productlink|link(?:je)?|url|kaart(?:je)?|card|stuur.*(?:product|kaart|link)|toon.*(?:product|kaart|link)|laat.*(?:product|kaart|link).*zien|show.*(?:product|card|link)|send.*(?:product|card|link)|zeige.*(?:produkt|karte|link)|schick.*(?:produkt|karte|link)|add to cart|in winkelwagen|kopen|bestellen|buy|purchase|kauf|bestell)/.test(text);
+  const directLink = /\b(?:productkaart(?:je)?|productpagina|productlinks?|product card|product page|product links?|produktkarte|produktseite|produktlink|links?|linkje|url|kaartje|card)\b/.test(text);
+  const directCart = /\b(?:add (?:it |that |this |the .{1,35} )?to (?:the |my )?cart|(?:doe|zet|voeg|plaats).{0,55}(?:in|aan).{0,12}winkelwagen|(?:lege|packe|fuge).{0,45}in den warenkorb)\b/.test(text);
+  const purchaseNow = /\b(?:ik wil (?:dit|deze|het|hem) (?:nu )?(?:kopen|bestellen)|i (?:want to|would like to) (?:buy|order|purchase) (?:this|that|it)(?: now)?|ich (?:mochte|will) (?:das|es|sie) (?:jetzt )?(?:kaufen|bestellen))\b/.test(text);
+  return directLink || directCart || purchaseNow;
 }
 
 function suppressPreviouslySentProductCards(
@@ -2231,6 +2237,13 @@ export async function POST(req: Request) {
   const message = safeString(body.message, MAX_MESSAGE_LENGTH);
   const history = parseHistory(body.history);
   const previousContext = parseConversationContext(body.context);
+  const currentConcern = simpleRoutineTarget(message);
+  const recentConcern = [...history].reverse().filter((item) => /^user:/i.test(item))
+    .map((item) => simpleRoutineTarget(stripHistoryPrefix(item)))
+    .find((target): target is SimpleRoutineTarget => Boolean(target));
+  const skinConcern = currentConcern || previousContext.skin_concern || recentConcern || null;
+  const responseContext = (intent: Intent, products: Product[], bundles: Bundle[]) =>
+    buildConversationContext(intent, products, bundles, skinConcern);
   const lang = detectLanguage(message, body.lang);
   if (!message) {
     return jsonResponse(
@@ -2276,7 +2289,7 @@ export async function POST(req: Request) {
       ),
       actions: [],
       lang,
-      context: buildConversationContext("general_skincare", [], []),
+      context: responseContext("general_skincare", [], []),
     }, 200, origin, { "X-SOVAH-AI-Used": "0" });
   }
 
@@ -2297,7 +2310,7 @@ export async function POST(req: Request) {
         message
       ),
       lang,
-      context: buildConversationContext("product_info", [sample], []),
+      context: responseContext("product_info", [sample], []),
     }, 200, origin, { "X-SOVAH-AI-Used": "0" });
   }
 
@@ -2311,9 +2324,9 @@ export async function POST(req: Request) {
   const priorAskedOne = /(?:dan kies ik een product|then i will choose one product|dann wahle ich ein produkt)/.test(normalize(latestAssistantMessage(history)));
   if (wantsOne || (priorAskedOne && simpleRoutineTarget(message))) {
     const concern = knownSingleProductConcern || message;
-    const product = focusedProductForMessage(concern) || simpleRoutineForMessage(concern)?.product_ids
+    const product = focusedProductForMessage(concern) || simpleRoutineForTarget(skinConcern)?.product_ids
       .map((id) => productsById.get(id))
-      .find((item) => item && item.routine_step !== "cleanse");
+      .find((item) => item && /moisturi[sz]|final evening step/.test(item.routine_step || ""));
     return jsonResponse({
       reply: product ? targetedConcernProductReply(product, lang) : tr(
         lang,
@@ -2323,7 +2336,7 @@ export async function POST(req: Request) {
       ),
       actions: product ? suppressPreviouslySentProductCards([productAction(product, lang)], previousContext.product_ids, message) : [],
       lang,
-      context: buildConversationContext("product_recommendation", product ? [product] : [], []),
+      context: responseContext("product_recommendation", product ? [product] : [], []),
     }, 200, origin, { "X-SOVAH-AI-Used": "0" });
   }
 
@@ -2349,7 +2362,7 @@ export async function POST(req: Request) {
       ),
       actions: suppressPreviouslySentProductCards(products.map((item) => productAction(item, lang)), previousContext.product_ids, message),
       lang,
-      context: buildConversationContext("product_recommendation", products, []),
+      context: responseContext("product_recommendation", products, []),
     }, 200, origin, { "X-SOVAH-AI-Used": "0" });
   }
 
@@ -2360,7 +2373,7 @@ export async function POST(req: Request) {
         reply: scarFlow.reply,
         actions: scarFlow.actions,
         lang,
-        context: buildConversationContext(
+        context: responseContext(
           "general_skincare",
           scarFlow.products,
           []
@@ -2385,7 +2398,7 @@ export async function POST(req: Request) {
         reply: targetedConcernProductReply(targetedConcernProduct, lang),
         actions: [productAction(targetedConcernProduct, lang)],
         lang,
-        context: buildConversationContext(
+        context: responseContext(
           "product_recommendation",
           [targetedConcernProduct],
           []
@@ -2408,7 +2421,7 @@ export async function POST(req: Request) {
         ),
         actions: [],
         lang,
-        context: buildConversationContext("greeting", [], []),
+        context: responseContext("greeting", [], []),
       },
       200,
       origin,
@@ -2461,7 +2474,7 @@ export async function POST(req: Request) {
           reply: directCompatibility.reply,
           actions: suppressPreviouslySentProductCards(directCompatibility.actions, previousContext.product_ids, message),
           lang,
-          context: buildConversationContext(
+          context: responseContext(
             "compatibility",
             compatibilityProducts,
             []
@@ -2556,7 +2569,7 @@ export async function POST(req: Request) {
         reply: direct.reply,
         actions: suppressPreviouslySentProductCards(direct.actions, previousContext.product_ids, message),
         lang,
-        context: buildConversationContext(intent, selectedProducts, selectedBundles),
+        context: responseContext(intent, selectedProducts, selectedBundles),
       }, 200, origin, { "X-SOVAH-AI-Used": "0" });
     }
   }
@@ -2619,7 +2632,7 @@ export async function POST(req: Request) {
               reply: resolver.clarification_question,
               actions: [],
               lang,
-              context: buildConversationContext(
+              context: responseContext(
                 intent,
                 selectedProducts,
                 selectedBundles
@@ -2663,7 +2676,7 @@ export async function POST(req: Request) {
       reply: tr(lang, `Hier is **${product.title}**.`, `Here is **${product.title}**.`, `Hier ist **${product.title}**.`),
       actions: [productAction(product, lang)],
       lang,
-      context: buildConversationContext("product_info", [product], []),
+      context: responseContext("product_info", [product], []),
     }, 200, origin, { "X-SOVAH-AI-Used": "0" });
   }
 
@@ -2751,7 +2764,7 @@ export async function POST(req: Request) {
         reply,
         actions,
         lang,
-        context: buildConversationContext(
+        context: responseContext(
           intent,
           selectedProducts,
           selectedBundles
@@ -2794,7 +2807,7 @@ export async function POST(req: Request) {
         message
       ),
       lang,
-      context: buildConversationContext(
+      context: responseContext(
         intent,
         selectedProducts,
         selectedBundles
