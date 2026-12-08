@@ -1,0 +1,77 @@
+/* SOVAH journey tracker: install as a Shopify theme asset only after review.
+ * No free text, search terms, health answers, full URLs, or customer details.
+ * No tracking before Shopify's analytics consent is granted. */
+(function () {
+  "use strict";
+  if (window.SovahJourney || window.Shopify?.designMode) return;
+  const endpoint = "https://sovah-ai-bot.vercel.app/api/journey";
+  const storageKey = "sovah_journey_v1";
+  const cartKey = "sovah_journey_id";
+  const events = new Set(["page_view","product_view","chat_open","chat_question","chat_recommendation","quiz_start","quiz_complete","add_to_cart","checkout_start"]);
+  const topics = new Set(["product_advice","ingredients","usage","price","shipping","returns","routine","other"]);
+  let id = null, enabled = false, started = false, cartQueue = Promise.resolve();
+  function consent() {
+    try { return window.Shopify?.customerPrivacy?.analyticsProcessingAllowed() === true; }
+    catch { return false; }
+  }
+  function source() {
+    const p = new URLSearchParams(location.search);
+    const medium = (p.get("utm_medium") || "").toLowerCase();
+    const src = (p.get("utm_source") || "").toLowerCase();
+    const paid = /^(cpc|ppc|paid|paid_social|paidsearch)$/.test(medium);
+    let host = "";
+    try { host = new URL(document.referrer).hostname.toLowerCase(); } catch {}
+    if (p.has("gclid") || p.has("gbraid") || p.has("wbraid") || (src === "google" && paid)) return "google_paid";
+    if (/^(facebook|instagram|meta|fb|ig)$/.test(src) && paid) return "meta_paid";
+    if (src === "google" && medium === "organic") return "google_organic";
+    if (/^(www\.)?google\.[a-z.]+$/.test(host)) return "google_organic";
+    if (/(^|\.)bing\.com$/.test(host)) return "bing";
+    if (/(^|\.)(facebook|instagram)\.com$/.test(host)) return "meta";
+    if (host && host !== location.hostname) return "referral";
+    return document.referrer ? "unknown" : "direct";
+  }
+  function persistCart(value) {
+    // Serialize writes so consent withdrawal cannot be overwritten by a queued opt-in.
+    cartQueue = cartQueue.catch(()=>{}).then(async()=>{
+      if (value && (!enabled || !consent() || value !== id)) return;
+      const root = window.Shopify?.routes?.root || "/";
+      await fetch(root+"cart/update.js",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({attributes:{[cartKey]:value}}),credentials:"same-origin",keepalive:true});
+    }).catch(()=>{});
+    return cartQueue;
+  }
+  function track(type, detail = {}) {
+    if (!enabled || !consent() || !id || !events.has(type)) return Promise.resolve();
+    const data = {id,consent:true,type};
+    if (type === "page_view") data.source = source();
+    if (topics.has(detail.topic)) data.topic = detail.topic;
+    if (typeof detail.product === "string" && /^[a-z0-9-]{1,100}$/.test(detail.product)) data.product = detail.product;
+    return fetch(endpoint,{method:"POST",mode:"cors",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),keepalive:true}).catch(()=>{});
+  }
+  function refresh() {
+    if (!consent()) {
+      if (enabled && id) {
+        const previous = id;
+        enabled=false;id=null;started=false;
+        try { sessionStorage.removeItem(storageKey); } catch {}
+        void persistCart("");
+        void fetch(endpoint,{method:"DELETE",mode:"cors",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:previous}),keepalive:true}).catch(()=>{});
+      }
+      return;
+    }
+    if (started) return;
+    try {
+      id = sessionStorage.getItem(storageKey) || crypto.randomUUID();
+      sessionStorage.setItem(storageKey,id);
+    } catch { return; }
+    enabled=true;started=true;
+    void persistCart(id);
+    void track("page_view");
+    const match = location.pathname.match(/\/products\/([a-z0-9-]+)\/?$/);
+    if (match) void track("product_view",{product:match[1]});
+  }
+  window.SovahJourney = Object.freeze({track});
+  document.addEventListener("visitorConsentCollected",refresh);
+  if (window.Shopify?.loadFeatures) {
+    window.Shopify.loadFeatures([{name:"consent-tracking-api",version:"0.1"}],function(error){if(!error)refresh();});
+  } else refresh();
+})();
