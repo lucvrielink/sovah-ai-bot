@@ -69,7 +69,7 @@ function parseId(x: unknown): string | null {
   return typeof x === "string" && idPattern.test(x) ? x.toLowerCase() : null;
 }
 function esc(x: unknown) {
-  return String(x ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c] || c));
+  return String(x ?? "").replace(/[&<>"']/g, c => (({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" } as Record<string,string>)[c] || c));
 }
 export function OPTIONS(req: Request) {
   return new Response(null, { status: 204, headers: cors(req) });
