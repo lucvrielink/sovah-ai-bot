@@ -11,7 +11,8 @@
   const topics = new Set(["product_advice","ingredients","usage","price","shipping","returns","routine","other"]);
   let id = null, enabled = false, started = false, cartQueue = Promise.resolve();
   function consent() {
-    try { return window.Shopify?.customerPrivacy?.analyticsProcessingAllowed() === true; }
+    try { const privacy = window.Shopify?.customerPrivacy;
+      return privacy?.analyticsProcessingAllowed() === true && privacy.currentVisitorConsent()?.analytics === "yes"; }
     catch { return false; }
   }
   function source() {
