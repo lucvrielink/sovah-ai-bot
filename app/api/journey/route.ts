@@ -7,12 +7,12 @@ const TTL = DAYS * 86400;
 const PREFIX = "sovah:journey:v1:";
 const INDEX = PREFIX + "index";
 const origins = new Set(["https://sovahcare.com", "https://www.sovahcare.com"]);
-const events = new Set(["page_view", "product_view", "chat_open", "chat_question", "chat_recommendation", "quiz_start", "quiz_complete", "add_to_cart", "checkout_start"]);
+const events = new Set(["page_view", "product_view", "chat_open", "chat_question", "chat_recommendation", "quiz_start", "quiz_complete", "add_to_cart", "checkout_click"]);
 const sources = new Set(["google_organic", "google_search_unknown", "google_paid", "bing", "meta_paid", "meta", "other_search", "referral", "direct", "unknown"]);
 const topics = new Set(["product_advice", "ingredients", "usage", "price", "shipping", "returns", "routine", "other"]);
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
-type Event = { at: string; type: string; source?: string; topic?: string; product?: string; order?: string; amount?: number; currency?: string };
+type Event = { at: string; type: string; source?: string; topic?: string; via?: string; product?: string; order?: string; amount?: number; currency?: string };
 type RedisArg = string | number;
 
 function cors(req: Request) {
@@ -93,7 +93,8 @@ export async function DELETE(req: Request) {
   const headers = cors(req);
   if (!origins.has(req.headers.get("origin") || "")) return new Response(null,{status:403,headers});
   try {
-    if (!configured()) return new Response(null,{status:503,headers});
+    const [url, token] = redisConfig();
+    if (!url || !token) return new Response(null,{status:503,headers});
     const raw = await req.text();
     if (raw.length > 1024) return new Response(null,{status:413,headers});
     const id = parseId(JSON.parse(raw).id);
@@ -135,6 +136,7 @@ export async function POST(req: Request) {
     const event: Event = {type:input.type,at:new Date().toISOString()};
     if (input.type === "page_view" && sources.has(input.source)) event.source = input.source;
     if (input.type === "chat_question" && topics.has(input.topic)) event.topic = input.topic;
+    if (input.type === "add_to_cart" && ["chat","quiz","storefront"].includes(input.via)) event.via = input.via;
     if (typeof input.product === "string" && /^[a-z0-9-]{1,100}$/.test(input.product)) event.product = input.product;
     await record(id,event);
     return new Response(null,{status:204,headers});
@@ -165,17 +167,17 @@ export async function GET(req: Request) {
     const chat = journeys.filter(j=>j.list.some(e=>e.type==="chat_question")).length;
     const quiz = journeys.filter(j=>j.list.some(e=>e.type==="quiz_complete")).length;
     const cart = journeys.filter(j=>j.list.some(e=>e.type==="add_to_cart")).length;
-    const checkout = journeys.filter(j=>j.list.some(e=>e.type==="checkout_start")).length;
+    const checkout = journeys.filter(j=>j.list.some(e=>e.type==="checkout_click")).length;
     const converted = journeys.filter(j=>j.list.some(e=>e.type==="purchase")).length;
     const chatConverted = journeys.filter(j=>j.list.some(e=>e.type==="chat_question")&&j.list.some(e=>e.type==="purchase")).length;
     const quizConverted = journeys.filter(j=>j.list.some(e=>e.type==="quiz_complete")&&j.list.some(e=>e.type==="purchase")).length;
     const totals = new Map<string,number>();
     for(const e of orders.values()) if(e.currency&&typeof e.amount==="number") totals.set(e.currency,(totals.get(e.currency)||0)+e.amount);
     const money=[...totals].map(([c,a])=>esc(c)+" "+a.toFixed(2)).join(" / ")||"—";
-    const label: Record<string,string> = {page_view:"Pagina bezocht",product_view:"Product bekeken",chat_open:"Chat geopend",chat_question:"Chatvraag",chat_recommendation:"Chatadvies",quiz_start:"Quiz gestart",quiz_complete:"Quiz afgerond",add_to_cart:"In winkelwagen",checkout_start:"Checkout gestart",purchase:"Betaalde bestelling"};
-    const stats=[["Klantreizen",journeys.length],["Chat gebruikt",chat],["Quiz afgerond",quiz],["In winkelwagen",cart],["Checkout",checkout],["Betaalde klantreizen",converted],["Chat + aankoop",chatConverted],["Quiz + aankoop",quizConverted],["Unieke orders",orders.size],["Orderwaarde",money]];
+    const label: Record<string,string> = {page_view:"Pagina bezocht",product_view:"Product bekeken",chat_open:"Chat geopend",chat_question:"Chatvraag",chat_recommendation:"Chatadvies",quiz_start:"Quiz gestart",quiz_complete:"Quiz afgerond",add_to_cart:"In winkelwagen",checkout_click:"Klik op afrekenen",purchase:"Betaalde bestelling"};
+    const stats=[["Klantreizen",journeys.length],["Chat gebruikt",chat],["Quiz afgerond",quiz],["In winkelwagen",cart],["Klik op afrekenen",checkout],["Betaalde klantreizen",converted],["Chat + aankoop",chatConverted],["Quiz + aankoop",quizConverted],["Unieke orders",orders.size],["Orderwaarde",money]];
     const cards=stats.map(([a,b])=>'<div class="stat"><span>'+esc(a)+'</span><strong>'+esc(b)+'</strong></div>').join("");
-    const list=journeys.map(j=>'<details><summary>'+esc(j.id.slice(0,8))+' · '+esc(j.list.find(e=>e.source)?.source||"onbekend")+' · '+j.list.length+' events'+(j.list.some(e=>e.type==="purchase")?' · betaald':'')+'</summary><ol>'+j.list.map(e=>'<li><time>'+esc(e.at)+'</time> <b>'+esc(label[e.type]||e.type)+'</b> '+esc([e.source,e.topic,e.product,e.order?"Order "+e.order:"",e.currency&&typeof e.amount==="number"?e.currency+" "+e.amount.toFixed(2):""].filter(Boolean).join(" · "))+'</li>').join("")+'</ol></details>').join("");
+    const list=journeys.map(j=>'<details><summary>'+esc(j.id.slice(0,8))+' · '+esc(j.list.find(e=>e.source)?.source||"onbekend")+' · '+j.list.length+' events'+(j.list.some(e=>e.type==="purchase")?' · betaald':'')+'</summary><ol>'+j.list.map(e=>'<li><time>'+esc(e.at)+'</time> <b>'+esc(label[e.type]||e.type)+'</b> '+esc([e.source,e.topic,e.via,e.product,e.order?"Order "+e.order:"",e.currency&&typeof e.amount==="number"?e.currency+" "+e.amount.toFixed(2):""].filter(Boolean).join(" · "))+'</li>').join("")+'</ol></details>').join("");
     return new Response('<!doctype html><html lang="nl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SOVAH | Klantreizen</title><style>body{font:15px system-ui;background:#f6f7f5;color:#333;margin:0}main{max-width:1100px;margin:auto;padding:28px}h1{font-size:30px}small,p,time{color:#59615e}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px}.stat,details{background:white;border:1px solid #dfe5e0;border-radius:12px;padding:16px}.stat span{display:block;color:#59615e}.stat strong{display:block;margin-top:8px;font-size:25px;color:#245e5b}details{margin:10px 0}summary{cursor:pointer}li{margin:10px 0;overflow-wrap:anywhere}time{font-size:12px}</style><main><small>SOVAH / PRIVATE ANALYTICS</small><h1>Klantreizen</h1><p>Maximaal 100 meest recente klantreizen met toestemming, bewaartermijn 30 dagen. Tijden in UTC. Niet alle bezoekers zijn meetbaar. Chat + aankoop betekent samenhang, geen causaal bewijs.</p><div class="grid">'+cards+'</div><h2>Tijdlijnen</h2><p>'+esc(result[2])+' reizen in de index; maximaal 100 weergegeven.</p>'+(list||'<p>Nog geen geregistreerde reizen.</p>')+'</main></html>',{headers});
   } catch { return new Response("Dashboard temporarily unavailable.",{status:503,headers}); }
 }
