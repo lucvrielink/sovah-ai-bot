@@ -54,31 +54,37 @@ const key = (id: string) => PREFIX + "events:" + id;
 const tomb = (id: string) => PREFIX + "withdrawn:" + id;
 const rate = (id: string) => PREFIX + "rate:" + id;
 
+// Atomically reject withdrawn journeys, cap event volume, and deduplicate paid orders.
+// Dedupe marker is keyed to the journey and payment; contains no customer details.
+const recordScript = `
+if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+local paid = ARGV[1] == '1'
+local ttl = tonumber(ARGV[2])
+local now = tonumber(ARGV[3])
+if paid then
+  if redis.call('EXISTS', KEYS[1]) ~= 1 then return 0 end
+  if redis.call('SET', KEYS[6], '1', 'NX', 'EX', ttl) == false then return 0 end
+else
+  local budget = redis.call('INCR', KEYS[4])
+  if budget == 1 then redis.call('EXPIRE', KEYS[4], 172800) end
+  if budget > 800 then return 0 end
+  local rate = redis.call('INCR', KEYS[3])
+  if rate == 1 then redis.call('EXPIRE', KEYS[3], 3600) end
+  if rate > 80 then return 0 end
+end
+redis.call('LPUSH', KEYS[1], ARGV[4])
+redis.call('LTRIM', KEYS[1], 0, 79)
+redis.call('EXPIRE', KEYS[1], ttl)
+redis.call('ZADD', KEYS[5], now, ARGV[5])
+redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now - ttl * 1000)
+redis.call('EXPIRE', KEYS[5], ttl)
+return 1
+`;
 async function record(id: string, event: Event, paid = false) {
-  // A withdrawn session must not be re-created, including by a later order webhook.
-  if ((await redis([["EXISTS", tomb(id)]]))[0] === 1) return;
-  if (!paid) {
-    // Shared daily budget as a second line of defense; edge rate limiting is still required.
-    const daily = PREFIX + "budget:" + new Date().toISOString().slice(0,10);
-    const budget = Number((await redis([["INCR", daily], ["EXPIRE", daily, 172800]], true))[0]);
-    if (budget > 800) return;
-    const n = Number((await redis([["INCR", rate(id)], ["EXPIRE", rate(id), 3600]], true))[0]);
-    if (n > 80) return;
-  }
-  const now = Date.now();
-  // Only keep a short, bounded timeline. Never store free text, URLs, identity or IP.
-  await redis([
-    ["LPUSH", key(id), JSON.stringify(event)],
-    ["LTRIM", key(id), 0, 79],
-    ["EXPIRE", key(id), TTL],
-    ["ZADD", INDEX, now, id],
-    ["ZREMRANGEBYSCORE", INDEX, "-inf", now - TTL * 1000],
-    ["EXPIRE", INDEX, TTL]
-  ], true);
-  // Handle a concurrent consent withdrawal.
-  if ((await redis([["EXISTS", tomb(id)]]))[0] === 1) {
-    await redis([["DEL", key(id), rate(id)], ["ZREM", INDEX, id]], true);
-  }
+  const daily = PREFIX + "budget:" + new Date().toISOString().slice(0,10);
+  const marker = PREFIX + "paid:" + id + ":" + (paid ? event.order : "none");
+  await redis([["EVAL", recordScript, 6, key(id), tomb(id), rate(id), daily, INDEX, marker,
+    paid ? "1" : "0", TTL, Date.now(), JSON.stringify(event), id]]);
 }
 function parseId(x: unknown): string | null {
   return typeof x === "string" && idPattern.test(x) ? x.toLowerCase() : null;
@@ -111,26 +117,26 @@ export async function POST(req: Request) {
     if (!webhook && !origins.has(req.headers.get("origin") || "")) return new Response(null,{status:403,headers});
     const limit = webhook ? 500000 : 2048;
     if (Number(req.headers.get("content-length") || 0) > limit) return new Response(null,{status:413,headers});
-    const raw = await req.text();
-    if (Buffer.byteLength(raw) > limit) return new Response(null,{status:413,headers});
+    const bytes = Buffer.from(await req.arrayBuffer());
+    if (bytes.length > limit) return new Response(null,{status:413,headers});
     if (webhook) {
-      const expected = createHmac("sha256",process.env.JOURNEY_SHOPIFY_WEBHOOK_SECRET!).update(raw).digest("base64");
+      const expected = createHmac("sha256",process.env.JOURNEY_SHOPIFY_WEBHOOK_SECRET!).update(bytes).digest("base64");
       if (!equal(expected,req.headers.get("x-shopify-hmac-sha256") || "") ||
           req.headers.get("x-shopify-shop-domain") !== "tkwscj-vk.myshopify.com" ||
           req.headers.get("x-shopify-topic") !== "orders/paid") return new Response(null,{status:401,headers});
-      const order = JSON.parse(raw);
+      const order = JSON.parse(bytes.toString("utf8"));
       const attrs = Array.isArray(order.note_attributes) ? order.note_attributes : [];
       const id = parseId(attrs.find((a: {name?: string}) => a.name === "sovah_journey_id")?.value);
-      if (!id || (await redis([["EXISTS",key(id)]]))[0] !== 1) return new Response(null,{status:204,headers});
+      if (!id) return new Response(null,{status:204,headers});
       const orderId = String(order.id ?? "");
-      const amount = Number(order.total_price);
+      const amount = typeof order.total_price === "string" || typeof order.total_price === "number" ? Number(order.total_price) : NaN;
       const currency = String(order.currency ?? "");
       if (!/^\d{1,20}$/.test(orderId) || !Number.isFinite(amount) || amount < 0 || !/^[A-Z]{3}$/.test(currency)) return new Response(null,{status:400,headers});
-      // Shopify can redeliver the same event. Keep order IDs unique on the dashboard.
+      // Shopify can redeliver; the atomic record script rejects duplicate payment events.
       await record(id,{type:"purchase",at:new Date().toISOString(),order:orderId,amount,currency},true);
       return new Response(null,{status:204,headers});
     }
-    const input = JSON.parse(raw);
+    const input = JSON.parse(bytes.toString("utf8"));
     const id = parseId(input.id);
     if (!id || input.consent !== true || !events.has(input.type)) return new Response(null,{status:400,headers});
     const event: Event = {type:input.type,at:new Date().toISOString()};
