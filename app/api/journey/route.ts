@@ -8,7 +8,7 @@ const PREFIX = "sovah:journey:v1:";
 const INDEX = PREFIX + "index";
 const origins = new Set(["https://sovahcare.com", "https://www.sovahcare.com"]);
 const events = new Set(["page_view", "product_view", "chat_open", "chat_question", "chat_recommendation", "quiz_start", "quiz_complete", "add_to_cart", "checkout_start"]);
-const sources = new Set(["google_organic", "google_paid", "bing", "meta_paid", "meta", "other_search", "referral", "direct", "unknown"]);
+const sources = new Set(["google_organic", "google_search_unknown", "google_paid", "bing", "meta_paid", "meta", "other_search", "referral", "direct", "unknown"]);
 const topics = new Set(["product_advice", "ingredients", "usage", "price", "shipping", "returns", "routine", "other"]);
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
@@ -23,12 +23,23 @@ function equal(a: string, b: string) {
   const aa = Buffer.from(a), bb = Buffer.from(b);
   return aa.length === bb.length && timingSafeEqual(aa, bb);
 }
+function redisConfig() {
+  // Select a matching credential pair; never mix credentials between databases.
+  const pairs = [
+    [process.env.JOURNEY_REDIS_URL, process.env.JOURNEY_REDIS_TOKEN],
+    [process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN],
+    [process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN]
+  ];
+  return pairs.find(([url, token]) => url?.startsWith("https://") && token) || [];
+}
 function configured() {
-  return Boolean(process.env.JOURNEY_REDIS_URL && process.env.JOURNEY_REDIS_TOKEN && process.env.JOURNEY_ADMIN_PASSWORD && process.env.JOURNEY_SHOPIFY_WEBHOOK_SECRET);
+  const [url, token] = redisConfig();
+  return Boolean(process.env.JOURNEY_ENABLED === "true" && url && token &&
+    (process.env.JOURNEY_ADMIN_PASSWORD?.length ?? 0) >= 24 &&
+    process.env.JOURNEY_SHOPIFY_WEBHOOK_SECRET);
 }
 async function redis(commands: RedisArg[][], atomic = false): Promise<unknown[]> {
-  const url = process.env.JOURNEY_REDIS_URL;
-  const token = process.env.JOURNEY_REDIS_TOKEN;
+  const [url, token] = redisConfig();
   if (!url || !token) throw new Error("storage not configured");
   const res = await fetch(url.replace(/\/$/, "") + (atomic ? "/multi-exec" : "/pipeline"), {
     method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
@@ -47,6 +58,10 @@ async function record(id: string, event: Event, paid = false) {
   // A withdrawn session must not be re-created, including by a later order webhook.
   if ((await redis([["EXISTS", tomb(id)]]))[0] === 1) return;
   if (!paid) {
+    // Shared daily budget as a second line of defense; edge rate limiting is still required.
+    const daily = PREFIX + "budget:" + new Date().toISOString().slice(0,10);
+    const budget = Number((await redis([["INCR", daily], ["EXPIRE", daily, 172800]], true))[0]);
+    if (budget > 800) return;
     const n = Number((await redis([["INCR", rate(id)], ["EXPIRE", rate(id), 3600]], true))[0]);
     if (n > 80) return;
   }
@@ -78,6 +93,7 @@ export async function DELETE(req: Request) {
   const headers = cors(req);
   if (!origins.has(req.headers.get("origin") || "")) return new Response(null,{status:403,headers});
   try {
+    if (!configured()) return new Response(null,{status:503,headers});
     const raw = await req.text();
     if (raw.length > 1024) return new Response(null,{status:413,headers});
     const id = parseId(JSON.parse(raw).id);
@@ -104,7 +120,7 @@ export async function POST(req: Request) {
       const order = JSON.parse(raw);
       const attrs = Array.isArray(order.note_attributes) ? order.note_attributes : [];
       const id = parseId(attrs.find((a: {name?: string}) => a.name === "sovah_journey_id")?.value);
-      if (!id) return new Response(null,{status:204,headers});
+      if (!id || (await redis([["EXISTS",key(id)]]))[0] !== 1) return new Response(null,{status:204,headers});
       const orderId = String(order.id ?? "");
       const amount = Number(order.total_price);
       const currency = String(order.currency ?? "");
@@ -117,8 +133,8 @@ export async function POST(req: Request) {
     const id = parseId(input.id);
     if (!id || input.consent !== true || !events.has(input.type)) return new Response(null,{status:400,headers});
     const event: Event = {type:input.type,at:new Date().toISOString()};
-    if (sources.has(input.source)) event.source = input.source;
-    if (topics.has(input.topic)) event.topic = input.topic;
+    if (input.type === "page_view" && sources.has(input.source)) event.source = input.source;
+    if (input.type === "chat_question" && topics.has(input.topic)) event.topic = input.topic;
     if (typeof input.product === "string" && /^[a-z0-9-]{1,100}$/.test(input.product)) event.product = input.product;
     await record(id,event);
     return new Response(null,{status:204,headers});
@@ -159,7 +175,7 @@ export async function GET(req: Request) {
     const label: Record<string,string> = {page_view:"Pagina bezocht",product_view:"Product bekeken",chat_open:"Chat geopend",chat_question:"Chatvraag",chat_recommendation:"Chatadvies",quiz_start:"Quiz gestart",quiz_complete:"Quiz afgerond",add_to_cart:"In winkelwagen",checkout_start:"Checkout gestart",purchase:"Betaalde bestelling"};
     const stats=[["Klantreizen",journeys.length],["Chat gebruikt",chat],["Quiz afgerond",quiz],["In winkelwagen",cart],["Checkout",checkout],["Betaalde klantreizen",converted],["Chat + aankoop",chatConverted],["Quiz + aankoop",quizConverted],["Unieke orders",orders.size],["Orderwaarde",money]];
     const cards=stats.map(([a,b])=>'<div class="stat"><span>'+esc(a)+'</span><strong>'+esc(b)+'</strong></div>').join("");
-    const list=journeys.map(j=>'<details><summary>'+esc(j.id.slice(0,8))+' · '+esc(j.list[0]?.source||"onbekend")+' · '+j.list.length+' events'+(j.list.some(e=>e.type==="purchase")?' · betaald':'')+'</summary><ol>'+j.list.map(e=>'<li><time>'+esc(e.at)+'</time> <b>'+esc(label[e.type]||e.type)+'</b> '+esc([e.source,e.topic,e.product,e.order?"Order "+e.order:"",e.currency&&typeof e.amount==="number"?e.currency+" "+e.amount.toFixed(2):""].filter(Boolean).join(" · "))+'</li>').join("")+'</ol></details>').join("");
+    const list=journeys.map(j=>'<details><summary>'+esc(j.id.slice(0,8))+' · '+esc(j.list.find(e=>e.source)?.source||"onbekend")+' · '+j.list.length+' events'+(j.list.some(e=>e.type==="purchase")?' · betaald':'')+'</summary><ol>'+j.list.map(e=>'<li><time>'+esc(e.at)+'</time> <b>'+esc(label[e.type]||e.type)+'</b> '+esc([e.source,e.topic,e.product,e.order?"Order "+e.order:"",e.currency&&typeof e.amount==="number"?e.currency+" "+e.amount.toFixed(2):""].filter(Boolean).join(" · "))+'</li>').join("")+'</ol></details>').join("");
     return new Response('<!doctype html><html lang="nl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SOVAH | Klantreizen</title><style>body{font:15px system-ui;background:#f6f7f5;color:#333;margin:0}main{max-width:1100px;margin:auto;padding:28px}h1{font-size:30px}small,p,time{color:#59615e}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px}.stat,details{background:white;border:1px solid #dfe5e0;border-radius:12px;padding:16px}.stat span{display:block;color:#59615e}.stat strong{display:block;margin-top:8px;font-size:25px;color:#245e5b}details{margin:10px 0}summary{cursor:pointer}li{margin:10px 0;overflow-wrap:anywhere}time{font-size:12px}</style><main><small>SOVAH / PRIVATE ANALYTICS</small><h1>Klantreizen</h1><p>Maximaal 100 meest recente klantreizen met toestemming, bewaartermijn 30 dagen. Tijden in UTC. Niet alle bezoekers zijn meetbaar. Chat + aankoop betekent samenhang, geen causaal bewijs.</p><div class="grid">'+cards+'</div><h2>Tijdlijnen</h2><p>'+esc(result[2])+' reizen in de index; maximaal 100 weergegeven.</p>'+(list||'<p>Nog geen geregistreerde reizen.</p>')+'</main></html>',{headers});
   } catch { return new Response("Dashboard temporarily unavailable.",{status:503,headers}); }
 }
