@@ -7,7 +7,7 @@
   const endpoint = "https://sovah-ai-bot.vercel.app/api/journey";
   const storageKey = "sovah_journey_v1";
   const cartKey = "sovah_journey_id";
-  const events = new Set(["page_view","product_view","chat_open","chat_question","chat_recommendation","quiz_start","quiz_complete","add_to_cart","checkout_start"]);
+  const events = new Set(["page_view","product_view","chat_open","chat_question","chat_recommendation","quiz_start","quiz_complete","add_to_cart","checkout_click"]);
   const topics = new Set(["product_advice","ingredients","usage","price","shipping","returns","routine","other"]);
   let id = null, enabled = false, started = false, cartQueue = Promise.resolve();
   function consent() {
@@ -51,6 +51,7 @@
       } catch {}
     }
     if (topics.has(detail.topic)) data.topic = detail.topic;
+    if (type === "add_to_cart" && ["chat","quiz","storefront"].includes(detail.via)) data.via = detail.via;
     if (typeof detail.product === "string" && /^[a-z0-9-]{1,100}$/.test(detail.product)) data.product = detail.product;
     return fetch(endpoint,{method:"POST",mode:"cors",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),keepalive:true}).catch(()=>{});
   }
@@ -81,9 +82,12 @@
   // Record only explicitly identified successful additions from existing theme events.
   document.addEventListener("cart:update", (e) => {
     const data = e.detail?.data || {};
-    if (data.didError || !["sovah-chat", "sovah-routine-quiz", "product-form"].includes(data.source)) return;
-    void track("add_to_cart");
+    if (data.didError || !["sovah-chat", "sovah-routine-quiz", "product-form-component"].includes(data.source)) return;
+    void track("add_to_cart", {via: data.source === "sovah-chat" ? "chat" : data.source === "sovah-routine-quiz" ? "quiz" : "storefront"});
   });
+  document.addEventListener("click", (e) => {
+    if (e.target instanceof Element && e.target.closest('button[name="checkout"], input[name="checkout"]')) void track("checkout_click");
+  }, true);
   document.addEventListener("visitorConsentCollected",refresh);
   if (window.Shopify?.loadFeatures) {
     window.Shopify.loadFeatures([{name:"consent-tracking-api",version:"0.1"}],function(error){if(!error)refresh();});
