@@ -81,11 +81,11 @@
   // Classification occurs only in the browser; never forward question text.
   function question(message) {
     if (!enabled || !consent()) return;
-    const value = typeof message === "string" ? message.toLowerCase() : "";
+    const value = typeof message === "string" ? message.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "") : "";
     let topic = "other";
     if (/ingredien|inhaltsstoff|composition|samenstelling/.test(value)) topic = "ingredients";
     else if (/shipping|delivery|verzend|levering|versand|lieferung/.test(value)) topic = "shipping";
-    else if (/refund|return|retour|rückgabe|widerruf/.test(value)) topic = "returns";
+    else if (/refund|return|retour|ruckgabe|widerruf/.test(value)) topic = "returns";
     else if (/price|cost|prijs|kosten|preis|how much/.test(value)) topic = "price";
     else if (/how (to|do i) use|gebruik|anwend|auftragen/.test(value)) topic = "usage";
     else if (/routine|pflegeplan/.test(value)) topic = "routine";
