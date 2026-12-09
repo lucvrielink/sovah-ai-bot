@@ -3,7 +3,7 @@
  * No tracking before Shopify's analytics consent is granted. */
 (function () {
   "use strict";
-  if (window.SovahJourney || window.Shopify?.designMode) return;
+  if (window.SOVAH_JOURNEY_ENABLED !== true || window.SovahJourney || window.Shopify?.designMode) return;
   const endpoint = "https://sovah-ai-bot.vercel.app/api/journey";
   const storageKey = "sovah_journey_v1";
   const cartKey = "sovah_journey_id";
@@ -24,7 +24,7 @@
     if (p.has("gclid") || p.has("gbraid") || p.has("wbraid") || (src === "google" && paid)) return "google_paid";
     if (/^(facebook|instagram|meta|fb|ig)$/.test(src) && paid) return "meta_paid";
     if (src === "google" && medium === "organic") return "google_organic";
-    if (/^(www\.)?google\.[a-z.]+$/.test(host)) return "google_organic";
+    if (/^(www\.)?google\.[a-z.]+$/.test(host)) return "google_search_unknown";
     if (/(^|\.)bing\.com$/.test(host)) return "bing";
     if (/(^|\.)(facebook|instagram)\.com$/.test(host)) return "meta";
     if (host && host !== location.hostname) return "referral";
@@ -42,17 +42,25 @@
   function track(type, detail = {}) {
     if (!enabled || !consent() || !id || !events.has(type)) return Promise.resolve();
     const data = {id,consent:true,type};
-    if (type === "page_view") data.source = source();
+    if (type === "page_view") {
+      try {
+        if (!sessionStorage.getItem(storageKey + "_source")) {
+          data.source = source();
+          sessionStorage.setItem(storageKey + "_source", "1");
+        }
+      } catch {}
+    }
     if (topics.has(detail.topic)) data.topic = detail.topic;
     if (typeof detail.product === "string" && /^[a-z0-9-]{1,100}$/.test(detail.product)) data.product = detail.product;
     return fetch(endpoint,{method:"POST",mode:"cors",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),keepalive:true}).catch(()=>{});
   }
   function refresh() {
     if (!consent()) {
-      if (enabled && id) {
-        const previous = id;
+      let previous = id;
+      try { previous = previous || sessionStorage.getItem(storageKey); } catch {}
+      if (previous) {
         enabled=false;id=null;started=false;
-        try { sessionStorage.removeItem(storageKey); } catch {}
+        try { sessionStorage.removeItem(storageKey); sessionStorage.removeItem(storageKey + "_source"); } catch {}
         void persistCart("");
         void fetch(endpoint,{method:"DELETE",mode:"cors",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:previous}),keepalive:true}).catch(()=>{});
       }
@@ -70,6 +78,12 @@
     if (match) void track("product_view",{product:match[1]});
   }
   window.SovahJourney = Object.freeze({track});
+  // Record only explicitly identified successful additions from existing theme events.
+  document.addEventListener("cart:update", (e) => {
+    const data = e.detail?.data || {};
+    if (data.didError || !["sovah-chat", "sovah-routine-quiz", "product-form"].includes(data.source)) return;
+    void track("add_to_cart");
+  });
   document.addEventListener("visitorConsentCollected",refresh);
   if (window.Shopify?.loadFeatures) {
     window.Shopify.loadFeatures([{name:"consent-tracking-api",version:"0.1"}],function(error){if(!error)refresh();});
