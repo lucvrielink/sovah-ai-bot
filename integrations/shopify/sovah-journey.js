@@ -78,7 +78,30 @@
     const match = location.pathname.match(/\/products\/([a-z0-9-]+)\/?$/);
     if (match) void track("product_view",{product:match[1]});
   }
-  window.SovahJourney = Object.freeze({track});
+  // Classification occurs only in the browser; never forward question text.
+  function question(message) {
+    if (!enabled || !consent()) return;
+    const value = typeof message === "string" ? message.toLowerCase() : "";
+    let topic = "other";
+    if (/ingredien|inhaltsstoff|composition|samenstelling/.test(value)) topic = "ingredients";
+    else if (/shipping|delivery|verzend|levering|versand|lieferung/.test(value)) topic = "shipping";
+    else if (/refund|return|retour|rückgabe|widerruf/.test(value)) topic = "returns";
+    else if (/price|cost|prijs|kosten|preis|how much/.test(value)) topic = "price";
+    else if (/how (to|do i) use|gebruik|anwend|auftragen/.test(value)) topic = "usage";
+    else if (/routine|pflegeplan/.test(value)) topic = "routine";
+    else if (/recommend|advise|advies|aanrad|empfehl|welk product|which product/.test(value)) topic = "product_advice";
+    void track("chat_question", {topic});
+  }
+  function recommendation(value) {
+    if (!enabled || !consent()) return;
+    try {
+      const url = new URL(value, location.origin);
+      if (url.origin !== location.origin) return;
+      const match = url.pathname.match(/\/products\/([a-z0-9-]+)\/?$/);
+      if (match) void track("chat_recommendation", {product:match[1]});
+    } catch {}
+  }
+  window.SovahJourney = Object.freeze({track, question, recommendation});
   // Record only explicitly identified successful additions from existing theme events.
   document.addEventListener("cart:update", (e) => {
     const data = e.detail?.data || {};
